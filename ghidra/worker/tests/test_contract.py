@@ -52,6 +52,16 @@ class Client:
             "memory_map": [],
         }
 
+    def _request(self, method, path):
+        return {
+            "nodes": ["0x401000", "0x402000"],
+            "edges": [{"from": "0x401000", "to": "0x402000"}],
+        }
+
+
+def fake_dot(command, **_):
+    Path(command[-1]).write_text("<svg/>")
+
 
 class ContractTest(unittest.TestCase):
     def setUp(self):
@@ -77,14 +87,38 @@ class ContractTest(unittest.TestCase):
         with (
             patch.object(worker, "STATICTOOLS_API_BASE", ""),
             patch.object(worker, "gpu_queue_busy", return_value=False),
-            patch.object(worker, "build_call_graph", return_value=f"{SHA}_callgraph.svg"),
-            patch.object(worker, "generate_report", return_value=f"{SHA}_ghidra_report.html"),
+            patch.object(worker, "RESULTS_DIR", self.dir),
+            patch.object(worker, "_grant_backend_read"),
+            patch.object(worker.subprocess, "run", fake_dot),
         ):
             result = worker.analyse_one(Client(), SHA, self.sample, worker.now())
         # drain_ghidra_one() takes it out before the result is written.
         result.pop("revdeck_deferred")
         schema = self.check("ghidra", result)
         self.assertEqual(set(schema["properties"]) - set(result), {"error"})
+        files = {a["name"].replace("{sha256}", SHA) for a in RUNS["ghidra"]["artifacts"]}
+        self.assertLessEqual({result["report_pdf"], result["call_graph_svg"]}, files)
+        for name in (result["report_pdf"], result["call_graph_svg"]):
+            self.assertTrue((self.dir / name).is_file(), name)
+
+    def test_transcripts_and_the_queue_file(self):
+        with (
+            patch.object(worker, "RESULTS_DIR", self.dir),
+            patch.object(worker, "REVDECK_RESULTS_DIR", str(self.dir)),
+            patch.object(worker, "REQUEST_DIR", self.dir),
+            patch.object(worker, "_grant_backend_read"),
+        ):
+            for target, route in (("embedded", "ghidra"), ("standalone", "revdeck")):
+                name = worker._transcript_artifact_path(target, SHA).name.replace(SHA, "{sha256}")
+                self.assertIn(name, [a["name"] for a in RUNS[route]["artifacts"]])
+            (self.dir / f"{SHA}.request").touch()
+            worker.write_status()
+        (status,) = DOC["status"]
+        schema = json.loads((CONTRACT / status["schema"]).read_text())
+        written = json.loads((self.dir / status["name"]).read_text())
+        Draft202012Validator(schema).validate(written)
+        self.assertEqual(set(written), set(schema["properties"]))
+        self.assertEqual(written["queued"], 1)
 
     def test_failed_runs(self):
         self.check("ghidra", worker.ghidra_failure_result(SHA, worker.now(), "no answer"))

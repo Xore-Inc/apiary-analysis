@@ -71,7 +71,7 @@ SAMPLE_KEY_RE = re.compile(r"^(?:[0-9a-f]{64}|[0-9a-f]{32})$")
 # capa. 2: added fuzzy_hashes and lief (#138).)
 RESULT_VERSION = 9
 # contract/runs.json: what the backend may rely on. tests/test_contract.py compares them.
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 
 REQUEST_DIR = Path(os.environ.get("GHIDRA_REQUEST_DIR", "/ghidra-requests"))
 RESULTS_DIR = Path(os.environ.get("GHIDRA_RESULTS_DIR", "/ghidra-results"))

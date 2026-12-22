@@ -8,6 +8,9 @@ files. `runs.json` says how, one entry per route:
   The worker refuses a request with an option or value it doesn't know.
 - `states`: what the file's ending says about the run.
 - `result`: folder, file name and schema. A reader ignores fields it doesn't know.
+- `artifacts`: further files in the result's folder. Each may be missing.
+
+`status` names the files that count a worker's queue.
 
 `version` is the version of everything in this folder. A new optional field or
 option raises the second number, and the worker is deployed before the backend
