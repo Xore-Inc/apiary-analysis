@@ -70,6 +70,8 @@ SAMPLE_KEY_RE = re.compile(r"^(?:[0-9a-f]{64}|[0-9a-f]{32})$")
 # annotations (#1168). 5: added floss (#207). 4: added revdeck (#78). 3: added
 # capa. 2: added fuzzy_hashes and lief (#138).)
 RESULT_VERSION = 9
+# contract/runs.json: what the backend may rely on. tests/test_contract.py compares them.
+CONTRACT_VERSION = "1.0"
 
 REQUEST_DIR = Path(os.environ.get("GHIDRA_REQUEST_DIR", "/ghidra-requests"))
 RESULTS_DIR = Path(os.environ.get("GHIDRA_RESULTS_DIR", "/ghidra-results"))
@@ -3672,6 +3674,7 @@ def ghidra_failure_result(sha: str, requested_at: str, error: str) -> dict:
     (dashboard/ghidra.go) keep reading the same shape.
     """
     return {
+        "contract_version": CONTRACT_VERSION,
         "version": RESULT_VERSION,
         "sha256": sha,
         "requested_at": requested_at,
@@ -3706,6 +3709,7 @@ def revdeck_failure_result(sha: str, requested_at: str, error: str) -> dict:
     """Same idea for a standalone Rev·Deck request (#2246): the error
     envelope drain_revdeck()'s fail branch writes, centralized."""
     return {
+        "contract_version": CONTRACT_VERSION,
         "version": REVDECK_STANDALONE_RESULT_VERSION,
         "sha256": sha,
         "requested_at": requested_at,
@@ -3813,6 +3817,7 @@ def complete_standalone_revdeck(
             results_dir,
             sha,
             {
+                "contract_version": CONTRACT_VERSION,
                 "version": REVDECK_STANDALONE_RESULT_VERSION,
                 "sha256": sha,
                 "requested_at": requested_at,
@@ -4019,6 +4024,16 @@ def drain_ghidra_one(
     return False
 
 
+def request_problem(request: Path, key: str) -> str:
+    """Why a request is refused, or "". No route of this worker takes options
+    (contract/runs.json), and an option it doesn't know must never be ignored."""
+    if not SAMPLE_KEY_RE.match(key):
+        return "the name is not a sample hash"
+    if request.stat().st_size:
+        return "it carries options, and this worker knows none"
+    return ""
+
+
 def drain_revdeck() -> int:
     """Drain the standalone Rev·Deck request spool (#78).
 
@@ -4053,8 +4068,8 @@ def drain_revdeck() -> int:
     for request in sorted(request_dir.glob("*.request")):
         key = request.name[: -len(".request")]
 
-        if not SAMPLE_KEY_RE.match(key):
-            log(f"skipping malformed revdeck request: {request.name}")
+        if problem := request_problem(request, key):
+            log(f"refusing revdeck request {request.name}: {problem}")
             request.rename(request.with_suffix(".request.invalid"))
             continue
 
@@ -4347,6 +4362,7 @@ def analyse_one(
         )
 
     result = {
+        "contract_version": CONTRACT_VERSION,
         "version": RESULT_VERSION,
         "sha256": sha,
         "requested_at": requested_at,
@@ -4431,6 +4447,7 @@ def statictools_payload(sha: str, sample: Path, requested_at: str) -> dict:
         "requested_at": requested_at,
         "started_at": started,
         "completed_at": now(),
+        "contract_version": CONTRACT_VERSION,
         "kind": "statictools",
         "statictools": {"lief": lief, "fuzzy_hashes": fuzzy, "capa": capa, "floss": floss},
         "format": (lief or {}).get("format") or "unknown",
@@ -4469,8 +4486,8 @@ def drain_statictools() -> int:
         if request.is_symlink() or not request.is_file():
             continue
         key = request.name[: -len(STATICTOOLS_SUFFIX)]
-        if not SAMPLE_KEY_RE.match(key):
-            log(f"skipping malformed statictools request: {request.name}")
+        if problem := request_problem(request, key):
+            log(f"refusing statictools request {request.name}: {problem}")
             request.rename(request.with_name(request.name + ".invalid"))
             continue
         try:
@@ -4540,8 +4557,8 @@ def drain() -> int:
     for request in pending:
         key = request.name[: -len(".request")]
 
-        if not SAMPLE_KEY_RE.match(key):
-            log(f"skipping malformed request: {request.name}")
+        if problem := request_problem(request, key):
+            log(f"refusing request {request.name}: {problem}")
             request.rename(request.with_suffix(".request.invalid"))
             continue
 

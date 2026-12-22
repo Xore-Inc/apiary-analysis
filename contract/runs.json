@@ -1,0 +1,66 @@
+{
+  "format": 1,
+  "version": "1.0",
+  "runs": [
+    {
+      "route": "ghidra",
+      "request": {
+        "dir": "GHIDRA_REQUEST_DIR",
+        "name": "{sha256}.request",
+        "options": {}
+      },
+      "states": {
+        ".request": "queued",
+        ".request.running": "running",
+        ".request.failed": "failed",
+        ".request.invalid": "failed",
+        ".request.missing-sample": "failed"
+      },
+      "result": {
+        "dir": "GHIDRA_RESULTS_DIR",
+        "name": "{sha256}_ghidra.json",
+        "schema": "ghidra-result.schema.json"
+      }
+    },
+    {
+      "route": "statictools",
+      "request": {
+        "dir": "GHIDRA_REQUEST_DIR",
+        "name": "{sha256}.statictools",
+        "options": {}
+      },
+      "states": {
+        ".statictools": "queued",
+        ".statictools.running": "running",
+        ".statictools.failed": "failed",
+        ".statictools.invalid": "failed",
+        ".statictools.missing-sample": "failed"
+      },
+      "result": {
+        "dir": "GHIDRA_RESULTS_DIR",
+        "name": "{sha256}_statictools.json",
+        "schema": "statictools-result.schema.json"
+      }
+    },
+    {
+      "route": "revdeck",
+      "request": {
+        "dir": "REVDECK_REQUEST_DIR",
+        "name": "{sha256}.request",
+        "options": {}
+      },
+      "states": {
+        ".request": "queued",
+        ".request.running": "running",
+        ".request.failed": "failed",
+        ".request.invalid": "failed",
+        ".request.missing-sample": "failed"
+      },
+      "result": {
+        "dir": "REVDECK_RESULTS_DIR",
+        "name": "{sha256}_revdeck.json",
+        "schema": "revdeck-result.schema.json"
+      }
+    }
+  ]
+}
