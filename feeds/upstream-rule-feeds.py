@@ -46,6 +46,7 @@ with no network, so the rules are compiled by the yara the scanner uses):
   sigma-build   --root DIR                        sigma image (pySigma), no network
   sigma-activate/sigma-rollback --root DIR
   sigma-run     --root DIR                        ES client network
+  sigma-recheck --root DIR [--days N] [--apply]   ES client network
   sigma-coverage --root DIR --events FILE         which active rules fire
 
 Layout: DIR/upstream/<source>/<version>/ (+ manifest.json, current link),

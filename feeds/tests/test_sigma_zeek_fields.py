@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Zeek's values lie in one flattened field, where a wildcard searches the whole
+record and a regular expression matches nothing (#5128). The rules read copies
+instead, and a rule that would still need such a search is refused.
+
+The conversions need pySigma: tests/sigma.sh runs this file in the Sigma image."""
+
+import importlib.util
+import json
+import tempfile
+import unittest
+import urllib.parse
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+feeds = load("sigma_feeds", HERE.parent / "sigma_feeds.py")
+HAS_SIGMA = importlib.util.find_spec("sigma") is not None
+
+RULE = """
+title: t
+id: 11111111-2222-3333-4444-555555555555
+logsource: {%s}
+detection:
+  sel:
+    %s
+  condition: sel
+level: high
+"""
+
+
+def convert(logsource, item):
+    from sigma.backends.elasticsearch import LuceneBackend
+    from sigma.collection import SigmaCollection
+
+    rule = SigmaCollection.from_yaml(RULE % (logsource, item)).rules[0]
+    source = {k: getattr(rule.logsource, k) for k in ("product", "category", "service")}
+    target = feeds.targets_for(source)[0]
+    return LuceneBackend(processing_pipeline=feeds.pipeline_for(target)).convert_rule(rule)[0]
+
+
+@unittest.skipUnless(HAS_SIGMA, "pySigma is only in the Sigma image")
+class ConversionTest(unittest.TestCase):
+    def test_patterns_read_the_copies(self):
+        for logsource, item, query in (
+            ("category: proxy", "c-uri|contains: abc", "zeek_kw.uri:*abc*"),
+            ("category: proxy", "cs-host|re: '.{150}'", "zeek_kw.host:/.*(.{150}).*/"),
+            ("category: proxy", "cs-method: GET", "zeek_kw.method:GET"),
+            ("category: dns", "query|endswith: .test", "zeek_kw.query:*.test"),
+            ("product: zeek, service: smb_files", "name|endswith: .exe", "zeek_kw.name:*.exe"),
+        ):
+            with self.subTest(item=item):
+                self.assertEqual(convert(logsource, item), query)
+
+    def test_a_network_is_compared_with_an_address_field(self):
+        query = convert("product: zeek, service: rdp", "id.orig_h|cidr: 10.0.0.0/8")
+        self.assertTrue(query.startswith("zeek_kw.src_ip:"), query)
+
+    def test_exact_values_still_read_the_record(self):
+        x509 = "product: zeek, service: x509"
+        self.assertEqual(
+            convert(x509, "certificate.serial: 8BB00EE"), "zeek.certificate.serial:8BB00EE"
+        )
+        self.assertIn("zeek.san.dns", convert(x509, "san.dns: null"))
+
+    def test_a_search_the_record_cannot_answer_is_refused(self):
+        from sigma.exceptions import SigmaError
+
+        for logsource, item in (
+            ("product: zeek, service: x509", "certificate.subject|contains: abc"),
+            ("product: zeek, service: x509", "certificate.subject|re: 'a.c'"),
+            ("product: zeek, service: tunnel", "tunnel_host|cidr: 10.0.0.0/8"),
+            ("category: proxy", "request_body_len|gt: 1000"),
+        ):
+            with self.subTest(item=item), self.assertRaisesRegex(SigmaError, "flattened"):
+                convert(logsource, item)
+
+    def test_a_refused_rule_is_quarantined_and_not_activated(self):
+        rules = [("p", "r.yml", RULE % ("product: zeek, service: x509", "certificate.subject|re: 'a.c'"), "x")]  # fmt: skip
+        with tempfile.TemporaryDirectory() as root, patch.object(feeds, "load_rules", lambda *_: rules):  # fmt: skip
+            manifest = feeds.sigma_build(root)
+            self.assertEqual((manifest["queries"], manifest["quarantined"]), (0, 1))
+            left = next(Path(root).rglob("quarantine.jsonl")).read_text()
+        self.assertIn("flattened", json.loads(left)["reason"])
+
+
+class Es:
+    """Answers like the cluster, from lists."""
+
+    def __init__(self, events=(), detections=(), mapped=("zeek_kw.uri",)):
+        self.events, self.detections, self.mapped = list(events), list(detections), mapped
+        self.written = []
+
+    def req(self, method, path, body=None, ndjson=None, timeout=0):
+        if "_field_caps" in path:
+            return {"fields": {f: {"wildcard": {}} for f in self.mapped}}
+        if "_bulk" in path:
+            self.written += [json.loads(line) for line in ndjson.splitlines()]
+            return {}
+        if "_delete_by_query" in path or method == "DELETE" or path == "/_search/scroll":
+            return {}
+        rows = self.detections if feeds.DETECTIONS_INDEX in urllib.parse.urlsplit(path).path else self.events  # fmt: skip
+        ids = next((f["ids"]["values"] for f in body["query"]["bool"]["filter"] if "ids" in f), None)  # fmt: skip
+        if ids is None:
+            rows = [r for r in rows if r.get("match", True)]
+        else:
+            rows = [r for r in rows if r["_id"] in ids]
+        return {"hits": {"hits": rows}, "_scroll_id": "s"}
+
+
+QUERY = {
+    "rule": {"id": "r1", "title": "t"},
+    "target": "zeek-http",
+    "index": "zeek-v1-*",
+    "filter": feeds.zeek_filter("http"),
+    "query": "zeek_kw.uri:*x*",
+}
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        release = Path(tmp.name, "sigma/releases/v1")
+        release.mkdir(parents=True)
+        (release / "queries.json").write_text(json.dumps([QUERY] * 20))
+        (release / "manifest.json").write_text(json.dumps({"version": "v1"}))
+        (release.parents[1] / "current").symlink_to("releases/v1")
+
+    def test_without_the_mapping_nothing_is_skipped_silently(self):
+        report = feeds.sigma_run(self.root, Es(mapped=()))
+        self.assertEqual(report["error_count"], 20)
+        self.assertIn("not mapped: zeek_kw.uri", report["errors"][0]["error"])
+        self.assertFalse(Path(self.root, "sigma/run-state.json").exists(), "the window must stay")
+
+    def test_only_events_with_the_copies_are_judged(self):
+        self.assertIn({"range": {"zeek_kw.schema": {"gte": 2}}}, QUERY["filter"]["bool"]["filter"])
+
+    def test_recheck_marks_what_no_longer_matches_and_adds_what_was_missed(self):
+        def detection(event):
+            hit = {"_index": "i", "_id": event}
+            return {"_id": feeds.detection_id(QUERY, hit), "_source": {"event": {"index": "i", "id": event}}}  # fmt: skip
+
+        events = [
+            {"_index": "i", "_id": "yes"},
+            {"_index": "i", "_id": "no", "match": False},
+            {"_index": "i", "_id": "new"},
+        ]
+        for apply in (False, True):
+            es = Es(events, [detection(e) for e in ("yes", "no", "gone")])
+            with patch.object(feeds, "_urf") as urf:
+                urf.return_value.active_release.return_value = ("", {"version": "v1"})
+                urf.return_value.read_json.return_value = [QUERY]
+                row = feeds.sigma_recheck(self.root, es, apply=apply)["rules"][0]
+            counts = [row[k] for k in ("before", "kept", "withdrawn", "event_gone")]
+            self.assertEqual(counts, [3, 1, 1, 1])
+            self.assertEqual((row["events_matching"], row["added"]), (2, 1))
+            stored = [w["index"]["_id"] for w in es.written if "index" in w]
+            self.assertEqual(stored, [detection("new")["_id"]] if apply else [])
+            marked = [w["update"]["_id"] for w in es.written if "update" in w]
+            self.assertEqual(marked, [detection("no")["_id"]] if apply else [])
+
+
+if __name__ == "__main__":
+    unittest.main()

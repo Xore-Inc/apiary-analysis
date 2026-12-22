@@ -43,46 +43,40 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-ZEEK_HTTP = {
-    "cs-method": "zeek.method",
-    "c-uri": "zeek.uri",
-    "cs-uri": "zeek.uri",
-    "cs-uri-query": "zeek.uri",
-    "cs-uri-stem": "zeek.uri",
-    "cs-user-agent": "zeek.user_agent",
-    "c-useragent": "zeek.user_agent",
-    "cs-referer": "zeek.referrer",
-    "sc-status": "zeek.status_code",
-    "cs-host": "zeek.host",
-    "c-ip": "source.ip",
-    "dst_ip": "destination.ip",
-    "src_ip": "source.ip",
-    "dst_port": "destination.port",
-    "method": "zeek.method",
-    "uri": "zeek.uri",
-    "user_agent": "zeek.user_agent",
-    "host": "zeek.host",
-    "status_code": "zeek.status_code",
-    "referrer": "zeek.referrer",
-    "request_body_len": "zeek.request_body_len",
-    "response_body_len": "zeek.response_body_len",
-    "resp_mime_types": "zeek.resp_mime_types",
-    "orig_mime_types": "zeek.orig_mime_types",
-    "username": "zeek.username",
-    "password": "zeek.password",
+# `zeek` is one flattened field. Elasticsearch finds exact values in it, but a
+# wildcard there silently searches every value of the record, a regular
+# expression matches nothing, and an address range is compared as text (#5128).
+# The ingest pipeline copies these values into fields of their own
+# (elasticsearch-setup.sh in APIARY), marked by zeek_kw.schema.
+ZEEK_COPY = {
+    f: f"zeek_kw.{f}"
+    for f in (
+        "method",
+        "uri",
+        "host",
+        "user_agent",
+        "referrer",
+        "status_code",
+        "username",
+        "password",
+        "resp_mime_types",
+        "orig_mime_types",
+        "query",
+        "answers",
+        "qtype_name",
+        "rcode_name",
+        "operation",
+        "service",
+        "name",
+        "path",
+    )
 }
-ZEEK_DNS = {
-    "query": "zeek.query",
-    "answer": "zeek.answers",
-    "answers": "zeek.answers",
-    "record_type": "zeek.qtype_name",
-    "qtype_name": "zeek.qtype_name",
-    "rcode_name": "zeek.rcode_name",
-    "src_ip": "source.ip",
-    "dst_ip": "destination.ip",
-    "c-dns": "zeek.query",
-    "r-dns": "zeek.query",
-}
+ZEEK_COPY_SCHEMA = 2
+# source.ip, or the address Zeek saw where the pipeline removed a private one:
+# without it "not a private source" would match exactly those events.
+ZEEK_SOURCE = "zeek_kw.src_ip"
+FLATTENED = ("zeek.", "honeypot.", "portbridge.", "huginn.", "traefik.")
+
 ZEEK_CONN = {
     "src_ip": "source.ip",
     "dst_ip": "destination.ip",
@@ -93,6 +87,48 @@ ZEEK_CONN = {
     "id.orig_p": "source.port",
     "id.resp_p": "destination.port",
 }
+ZEEK_HTTP = {
+    "cs-method": ZEEK_COPY["method"],
+    "c-uri": ZEEK_COPY["uri"],
+    "cs-uri": ZEEK_COPY["uri"],
+    "cs-uri-query": ZEEK_COPY["uri"],
+    "cs-uri-stem": ZEEK_COPY["uri"],
+    "cs-user-agent": ZEEK_COPY["user_agent"],
+    "c-useragent": ZEEK_COPY["user_agent"],
+    "cs-referer": ZEEK_COPY["referrer"],
+    "sc-status": ZEEK_COPY["status_code"],
+    "cs-host": ZEEK_COPY["host"],
+    "c-ip": ZEEK_SOURCE,
+    "dst_ip": "destination.ip",
+    "src_ip": ZEEK_SOURCE,
+    "dst_port": "destination.port",
+    "method": ZEEK_COPY["method"],
+    "uri": ZEEK_COPY["uri"],
+    "user_agent": ZEEK_COPY["user_agent"],
+    "host": ZEEK_COPY["host"],
+    "status_code": ZEEK_COPY["status_code"],
+    "referrer": ZEEK_COPY["referrer"],
+    "request_body_len": "zeek.request_body_len",
+    "response_body_len": "zeek.response_body_len",
+    "resp_mime_types": ZEEK_COPY["resp_mime_types"],
+    "orig_mime_types": ZEEK_COPY["orig_mime_types"],
+    "username": ZEEK_COPY["username"],
+    "password": ZEEK_COPY["password"],
+}
+ZEEK_DNS = {
+    "query": ZEEK_COPY["query"],
+    "answer": ZEEK_COPY["answers"],
+    "answers": ZEEK_COPY["answers"],
+    "record_type": ZEEK_COPY["qtype_name"],
+    "qtype_name": ZEEK_COPY["qtype_name"],
+    "rcode_name": ZEEK_COPY["rcode_name"],
+    "src_ip": ZEEK_SOURCE,
+    "dst_ip": "destination.ip",
+    "c-dns": ZEEK_COPY["query"],
+    "r-dns": ZEEK_COPY["query"],
+}
+# Any other Zeek log: these fields, and zeek.<field> for the rest.
+ZEEK_OTHER = {**ZEEK_CONN, **ZEEK_COPY, "src_ip": ZEEK_SOURCE, "id.orig_h": ZEEK_SOURCE}
 TRAEFIK = {
     "cs-method": "http.request.method",
     "c-uri": "url.path",
@@ -129,6 +165,12 @@ def _urf():
 # --------------------------------------------------------------------------
 
 
+def zeek_filter(category: str) -> dict:
+    """The events of one Zeek log that carry the copies the rules read."""
+    copied = {"range": {"zeek_kw.schema": {"gte": ZEEK_COPY_SCHEMA}}}
+    return {"bool": {"filter": [{"term": {"event.category": category}}, copied]}}
+
+
 def targets_for(logsource: dict) -> list[dict]:
     """The event targets a Sigma log source maps to (empty: not collected)."""
     product = (logsource.get("product") or "").lower()
@@ -142,9 +184,8 @@ def targets_for(logsource: dict) -> list[dict]:
             {
                 "name": f"zeek-{svc}",
                 "index": "zeek-v1-*",
-                "filter": {"term": {"event.category": svc}},
+                "filter": zeek_filter(svc),
                 "fields": fields,
-                "prefix": "zeek." if fields is None else None,
             }
         )
     elif category in ("webserver", "proxy") and product in ("", "apache", "nginx", "iis", "zeek"):
@@ -152,7 +193,7 @@ def targets_for(logsource: dict) -> list[dict]:
             {
                 "name": "zeek-http",
                 "index": "zeek-v1-*",
-                "filter": {"term": {"event.category": "http"}},
+                "filter": zeek_filter("http"),
                 "fields": ZEEK_HTTP,
             }
         )
@@ -165,7 +206,7 @@ def targets_for(logsource: dict) -> list[dict]:
             {
                 "name": "zeek-dns",
                 "index": "zeek-v1-*",
-                "filter": {"term": {"event.category": "dns"}},
+                "filter": zeek_filter("dns"),
                 "fields": ZEEK_DNS,
             }
         )
@@ -191,40 +232,69 @@ def targets_for(logsource: dict) -> list[dict]:
 
 
 def pipeline_for(target: dict):
-    """A pySigma pipeline that fails on any field the target lacks, then maps
-    (or prefixes, for raw zeek logs) the rest."""
-    from sigma.processing.conditions import ExcludeFieldCondition
+    """A pySigma pipeline that maps a rule's fields to the target's. It fails on
+    a field the target lacks, and on a pattern, range or network in a flattened
+    field, which Elasticsearch would answer wrongly instead of refusing."""
+    from sigma.processing.conditions import (
+        DetectionItemProcessingCondition,
+        ExcludeFieldCondition,
+    )
     from sigma.processing.pipeline import ProcessingItem, ProcessingPipeline
     from sigma.processing.transformations import (
         AddFieldnamePrefixTransformation,
         DetectionItemFailureTransformation,
         FieldMappingTransformation,
     )
+    from sigma.types import SigmaBool, SigmaExists, SigmaNull, SigmaNumber, SigmaString
 
+    class PatternInFlattened(DetectionItemProcessingCondition):
+        def match(self, detection_item) -> bool:
+            return str(detection_item.field or "").startswith(FLATTENED) and any(
+                v.contains_special()
+                if isinstance(v, SigmaString)
+                else not isinstance(v, (SigmaBool, SigmaExists, SigmaNull, SigmaNumber))
+                for v in detection_item.value
+            )
+
+    fields = target.get("fields")
     items = []
-    if target.get("fields"):
+    if fields:
         items.append(
             ProcessingItem(
                 identifier="apiary-unmapped-field",
                 transformation=DetectionItemFailureTransformation(
                     f"field has no counterpart in {target['name']}"
                 ),
-                field_name_conditions=[ExcludeFieldCondition(fields=list(target["fields"]))],
+                field_name_conditions=[ExcludeFieldCondition(fields=list(fields))],
             )
         )
         items.append(
             ProcessingItem(
-                identifier="apiary-field-map",
-                transformation=FieldMappingTransformation(target["fields"]),
+                identifier="apiary-field-map", transformation=FieldMappingTransformation(fields)
             )
         )
-    elif target.get("prefix"):
+    else:
+        items.append(
+            ProcessingItem(
+                identifier="apiary-field-map", transformation=FieldMappingTransformation(ZEEK_OTHER)
+            )
+        )
         items.append(
             ProcessingItem(
                 identifier="apiary-zeek-prefix",
-                transformation=AddFieldnamePrefixTransformation(target["prefix"]),
+                transformation=AddFieldnamePrefixTransformation("zeek."),
+                field_name_conditions=[ExcludeFieldCondition(fields=list(ZEEK_OTHER.values()))],
             )
         )
+    items.append(
+        ProcessingItem(
+            identifier="apiary-flattened-field",
+            transformation=DetectionItemFailureTransformation(
+                f"pattern, range or network in a flattened field of {target['name']}"
+            ),
+            detection_item_conditions=[PatternInFlattened()],
+        )
+    )
     return ProcessingPipeline(name=f"apiary-{target['name']}", priority=20, items=items)
 
 
@@ -645,11 +715,15 @@ def _get(doc: dict, dotted: str):
     return cur
 
 
-def detection_doc(q: dict, hit: dict, release: str) -> tuple[str, dict]:
-    src = hit.get("_source") or {}
-    did = hashlib.sha256(f"{q['rule']['id']}|{hit['_index']}|{hit['_id']}".encode()).hexdigest()[
+def detection_id(q: dict, hit: dict) -> str:
+    return hashlib.sha256(f"{q['rule']['id']}|{hit['_index']}|{hit['_id']}".encode()).hexdigest()[
         :32
     ]
+
+
+def detection_doc(q: dict, hit: dict, release: str) -> tuple[str, dict]:
+    src = hit.get("_source") or {}
+    did = detection_id(q, hit)
     excerpt = {f: v for f in EXCERPT_FIELDS if (v := _get(src, f)) not in (None, "", [], {})}
     doc = {
         "@timestamp": src.get("@timestamp"),
@@ -696,6 +770,36 @@ def detection_doc(q: dict, hit: dict, release: str) -> tuple[str, dict]:
     return did, doc
 
 
+def query_filters(q: dict, rng: dict) -> list[dict]:
+    text = {"query": q["query"], "analyze_wildcard": False, "allow_leading_wildcard": True}
+    return [rng, {"query_string": text}, *([q["filter"]] if q.get("filter") else [])]
+
+
+def unmapped_copies(es: Es, queries: list[dict]) -> set[str]:
+    """The copies the queries read that no Zeek index has. A search on a field
+    that does not exist finds nothing and does not say so (#5128)."""
+    used = {f for q in queries for f in re.findall(r"zeek_kw\.\w+", q["query"])}
+    if not used:
+        return set()
+    caps = es.req(
+        "GET",
+        f"/zeek-v1-*/_field_caps?fields={','.join(sorted(used))}&ignore_unavailable=true&allow_no_indices=true",
+    )
+    searchable = ("keyword", "wildcard", "ip")
+    return {f for f in used if not set(caps.get("fields", {}).get(f, {})) & set(searchable)}
+
+
+def store(es: Es, q: dict, hits: list[dict], release: str) -> str:
+    """Write a rule's detections; the first error, or nothing."""
+    lines = []
+    for h in hits:
+        did, doc = detection_doc(q, h, release)
+        lines += [json.dumps({"index": {"_id": did}}), json.dumps(doc)]
+    out = es.req("POST", f"/{DETECTIONS_INDEX}/_bulk", ndjson="\n".join(lines) + "\n")
+    bad = [i for i in out.get("items", []) if i.get("index", {}).get("error")]
+    return json.dumps(bad[0])[:300] if bad else ""
+
+
 def sigma_run(
     root: str,
     es: Es,
@@ -719,22 +823,21 @@ def sigma_run(
     start = max(start, end - dt.timedelta(days=2))
     rng = {"range": {"@timestamp": {"gte": start.isoformat(), "lt": end.isoformat()}}}
     stored, rules_hit, errors = 0, {}, []
+    unmapped = unmapped_copies(es, queries)
     for q in queries:
-        filters = [
-            rng,
-            {
-                "query_string": {
-                    "query": q["query"],
-                    "analyze_wildcard": False,
-                    "allow_leading_wildcard": True,
+        lost = sorted(f for f in unmapped if f in q["query"])
+        if lost:
+            errors.append(
+                {
+                    "rule": q["rule"]["id"],
+                    "target": q["target"],
+                    "error": f"not mapped: {', '.join(lost)}; run elasticsearch-setup.sh",
                 }
-            },
-        ]
-        if q.get("filter"):
-            filters.append(q["filter"])
+            )
+            continue
         body = {
             "size": MAX_HITS_PER_RULE,
-            "query": {"bool": {"filter": filters}},
+            "query": {"bool": {"filter": query_filters(q, rng)}},
             "sort": [{"@timestamp": "asc"}],
         }
         try:
@@ -756,15 +859,8 @@ def sigma_run(
             stored += len(hits)
             rules_hit[q["rule"]["id"]] = rules_hit.get(q["rule"]["id"], 0) + len(hits)
             continue
-        lines = []
-        for h in hits:
-            did, doc = detection_doc(q, h, man["version"])
-            lines.append(json.dumps({"index": {"_id": did}}))
-            lines.append(json.dumps(doc))
-        out = es.req("POST", f"/{DETECTIONS_INDEX}/_bulk", ndjson="\n".join(lines) + "\n")
-        if out.get("errors"):
-            bad = [i for i in out["items"] if i.get("index", {}).get("error")]
-            errors.append({"rule": q["rule"]["id"], "error": json.dumps(bad[0])[:300]})
+        if error := store(es, q, hits, man["version"]):
+            errors.append({"rule": q["rule"]["id"], "error": error})
         stored += len(hits)
         rules_hit[q["rule"]["id"]] = rules_hit.get(q["rule"]["id"], 0) + len(hits)
     if not dry_run:
@@ -830,6 +926,144 @@ def sigma_run(
         },
     )
     return report
+
+
+def scroll(es: Es, index: str, body: dict):
+    """Every hit of a search, a page at a time. The search is always closed: a
+    node keeps at most 500 of them open, and every rule opens some."""
+    res = es.req(
+        "POST", f"/{index}/_search?scroll=5m&ignore_unavailable=true&allow_no_indices=true", body
+    )
+    sid = res.get("_scroll_id")
+    try:
+        while hits := (res.get("hits") or {}).get("hits"):
+            yield from hits
+            res = es.req("POST", "/_search/scroll", {"scroll": "5m", "scroll_id": sid})
+            sid = res.get("_scroll_id", sid)
+    finally:
+        try:
+            es.req("DELETE", "/_search/scroll", {"scroll_id": sid})
+        except urllib.error.HTTPError as e:
+            if e.code != 404:  # Elasticsearch had closed it already
+                raise
+
+
+def sigma_recheck(root: str, es: Es, days: int = 30, apply: bool = False) -> dict:
+    """Judge the stored detections again with the active queries.
+
+    A detection whose event is still there but no longer matches gets
+    detection.withdrawn_at and a reason; nothing is deleted. A detection whose
+    event is gone cannot be judged and stays as it is. Of the matching events
+    without a detection the newest are stored, as many as sigma-run would.
+    """
+    urf = _urf()
+    rdir, man = urf.active_release(root, "sigma")
+    queries = urf.read_json(root, os.path.join(rdir, "queries.json"))
+    if unmapped := unmapped_copies(es, queries):
+        raise ValueError(f"not mapped: {', '.join(sorted(unmapped))}; run elasticsearch-setup.sh")
+    rng = {
+        "range": {
+            "@timestamp": {
+                "gte": f"now-{days}d",
+                "lt": (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=30)).isoformat(),
+            }
+        }
+    }
+    rows = []
+    for q in queries:
+        mine = [
+            rng,
+            {"term": {"rule.id": q["rule"]["id"]}},
+            {"term": {"detection.target": q["target"]}},
+        ]
+        active = {
+            h["_id"]: h["_source"]["event"]
+            for h in scroll(
+                es,
+                DETECTIONS_INDEX,
+                {
+                    "size": 5000,
+                    "_source": ["event.index", "event.id"],
+                    "query": {
+                        "bool": {
+                            "filter": mine,
+                            "must_not": [{"exists": {"field": "detection.withdrawn_at"}}],
+                        }
+                    },
+                },
+            )
+        }
+        found = {
+            detection_id(q, h): h["_id"]
+            for h in scroll(
+                es,
+                q["index"],
+                {
+                    "size": 5000,
+                    "_source": False,
+                    "sort": [{"@timestamp": "desc"}],
+                    "query": {"bool": {"filter": query_filters(q, rng)}},
+                },
+            )
+        }
+        missing = [event for did, event in found.items() if did not in active]
+        lost = {did: ev for did, ev in active.items() if did not in found}
+        there = set()
+        ids = sorted({ev["id"] for ev in lost.values()})
+        for i in range(0, len(ids), 1000):
+            # Only an event with the copies can be judged by a query that reads them.
+            f = [
+                {"ids": {"values": ids[i : i + 1000]}},
+                *([q["filter"]] if q.get("filter") else []),
+            ]
+            there |= {
+                (h["_index"], h["_id"])
+                for h in scroll(
+                    es,
+                    q["index"],
+                    {"size": 1000, "_source": False, "query": {"bool": {"filter": f}}},
+                )
+            }
+        withdraw = [d for d, ev in lost.items() if (ev["index"], ev["id"]) in there]
+        if apply:
+            mark = {
+                "withdrawn_at": now(),
+                "withdrawn_reason": f"the event does not match the query of release {man['version']}",
+            }
+            for i in range(0, len(withdraw), 1000):
+                lines = "".join(
+                    json.dumps({"update": {"_id": d}})
+                    + "\n"
+                    + json.dumps({"doc": {"detection": mark}})
+                    + "\n"
+                    for d in withdraw[i : i + 1000]
+                )
+                out = es.req("POST", f"/{DETECTIONS_INDEX}/_bulk", ndjson=lines)
+                if out.get("errors"):
+                    raise ValueError(f"marking failed for rule {q['rule']['id']}")
+            for i in range(0, len(missing[:MAX_HITS_PER_RULE]), 100):
+                f = [
+                    *query_filters(q, rng),
+                    {"ids": {"values": missing[:MAX_HITS_PER_RULE][i : i + 100]}},
+                ]
+                page = {"size": 100, "query": {"bool": {"filter": f}}}
+                res = es.req("POST", f"/{q['index']}/_search?ignore_unavailable=true", page)
+                if error := store(es, q, res["hits"]["hits"], man["version"]):
+                    raise ValueError(f"storing failed for rule {q['rule']['id']}: {error}")
+        if active or found:
+            rows.append(
+                {
+                    "rule": q["rule"].get("title"),
+                    "target": q["target"],
+                    "before": len(active),
+                    "kept": len(active) - len(lost),
+                    "withdrawn": len(withdraw),
+                    "event_gone": len(lost) - len(withdraw),
+                    "events_matching": len(found),
+                    "added": min(len(missing), MAX_HITS_PER_RULE),
+                }
+            )
+    return {"release": man["version"], "days": days, "applied": apply, "rules": rows}
 
 
 # --------------------------------------------------------------------------
@@ -1057,6 +1291,10 @@ def add_commands(sub) -> None:
             sp.add_argument(
                 "--dry-run", action="store_true", help="search only, store nothing, keep the window"
             )
+    sr = sub.add_parser("sigma-recheck")
+    sr.add_argument("--root", required=True)
+    sr.add_argument("--days", type=int, default=30)
+    sr.add_argument("--apply", action="store_true", help="mark; without it only the counts")
     sa = sub.add_parser("sigma-activate")
     sa.add_argument("--root", required=True)
     sa.add_argument("--release", required=True)
@@ -1072,6 +1310,9 @@ def add_commands(sub) -> None:
 
 def run(a) -> int:
     urf = _urf()
+    if a.cmd == "sigma-recheck":
+        print(json.dumps(sigma_recheck(a.root, Es(), a.days, a.apply)))
+        return 0
     if a.cmd == "sigma-fetch":
         try:
             version = sigma_fetch(a.root, a.force)
