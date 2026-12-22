@@ -8,6 +8,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit
 (($#)) || set -- auth-events-worker es-consume feeds ghidra github gpu-queue llm-bench llm-worker \
   payload-analysis tests vault-worker
 failed=()
+untracked() { git ls-files --others --exclude-standard; }
+before="$(untracked)"
 while IFS= read -r test; do
   case "$test" in
     *.sh) run=(bash "$test") ;;
@@ -32,6 +34,11 @@ done < <(git ls-files --cached --others --exclude-standard "$@" | grep -E '(^|/)
 echo
 ((${#failed[@]} == 0)) || {
   printf 'failed: %s\n' "${failed[@]}"
+  exit 1
+}
+left="$(comm -13 <(sort <<<"$before") <(untracked | sort))"
+[[ -z "$left" ]] || {
+  printf 'a test left files in the checkout:\n%s\n' "$left"
   exit 1
 }
 echo "all tests passed"
