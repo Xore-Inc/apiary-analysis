@@ -1,5 +1,5 @@
 """Sigma linter for model-written rules (#4146), run inside the apiary-sigma
-image (sigma-image/Dockerfile: pySigma 2.2 with the Elasticsearch backend),
+image (sigma-image/Dockerfile: pySigma with the Elasticsearch backend),
 started by report_llm.lint() with no network and a read-only root.
 
 stdin:  {"yaml": "<rules as YAML documents>", "model": "...", "run": "...", "max_rules": 5,

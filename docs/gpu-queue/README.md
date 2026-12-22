@@ -126,7 +126,7 @@ finished one is replaced (regenerate). The drainer runs
 other job), cuts the evidence to each model's context, and writes the answer to
 the queue document's `result`, which `GET /api/v1/run-reports/{kind}/{id}/llm`
 returns to any signed-in reader. Sigma rules are checked before they are
-offered: `sigma_lint.py` runs in the apiary-sigma image (pySigma 2.2, no
+offered: `sigma_lint.py` runs in the apiary-sigma image (pySigma, no
 network, read-only) and makes the checks `sigma check` makes (parse with every
 error collected, every installed validator, ATT&CK tags against the knowledge
 sync's local MITRE release) plus a Lucene conversion; id, date, author and
