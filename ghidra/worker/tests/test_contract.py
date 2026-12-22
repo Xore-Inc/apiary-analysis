@@ -127,17 +127,20 @@ class ContractTest(unittest.TestCase):
         self.check("revdeck", worker.revdeck_failure_result(SHA, worker.now(), "no answer"))
 
     def test_static_tools_results(self):
-        tools = {
-            "lief_parse": {"format": "ELF"},
-            "fuzzy_hash": {"ssdeep": "3:abc:def", "tlsh": None},
-            "capa_scan": {"unsupported": "not a program"},
-            "floss_scan": None,
+        answers = {
+            "/v1/lief-parse": ({"format": "ELF"}, "ok", ""),
+            "/v1/fuzzy-hash": ({"ssdeep": "3:abc:def", "tlsh": None}, "ok", ""),
+            "/v1/capa": ({"unsupported": "not a program"}, "unsupported", "not a program"),
         }
-        for answers in (tools, dict.fromkeys(tools)):
-            with patch.multiple(worker, **{k: (lambda _, v=v: v) for k, v in answers.items()}):
+        failed = (None, "transient_failure", "no answer")
+        for known, status, coverage in ((answers, "ok", "partial"), ({}, "error", "none")):
+            with patch.object(
+                worker, "_statictools_call", lambda path, _, known=known: known.get(path, failed)
+            ):
                 result = worker.statictools_payload(SHA, self.sample, worker.now())
             self.check("statictools", result)
-            self.assertEqual(result["exit_status"], "error" if answers is not tools else "ok")
+            self.assertEqual((result["exit_status"], result["static_coverage"]), (status, coverage))
+            self.assertIsNone(result["capa_capabilities"])
 
     def test_the_schema_refuses_what_a_reader_could_not_use(self):
         good = worker.ghidra_failure_result(SHA, worker.now(), "no answer")
