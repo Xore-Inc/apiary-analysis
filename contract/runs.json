@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "version": "1.0",
+  "version": "1.1",
   "runs": [
     {
       "route": "ghidra",
@@ -20,7 +20,24 @@
         "dir": "GHIDRA_RESULTS_DIR",
         "name": "{sha256}_ghidra.json",
         "schema": "ghidra-result.schema.json"
-      }
+      },
+      "artifacts": [
+        {
+          "name": "{sha256}_ghidra_report.html",
+          "content_type": "text/html",
+          "what": "the report"
+        },
+        {
+          "name": "{sha256}_callgraph.svg",
+          "content_type": "image/svg+xml",
+          "what": "the call graph"
+        },
+        {
+          "name": "{sha256}_ghidra_revdeck_transcript.json",
+          "content_type": "application/json",
+          "what": "long tool outputs of the Rev-Deck part"
+        }
+      ]
     },
     {
       "route": "statictools",
@@ -40,7 +57,8 @@
         "dir": "GHIDRA_RESULTS_DIR",
         "name": "{sha256}_statictools.json",
         "schema": "statictools-result.schema.json"
-      }
+      },
+      "artifacts": []
     },
     {
       "route": "revdeck",
@@ -60,7 +78,24 @@
         "dir": "REVDECK_RESULTS_DIR",
         "name": "{sha256}_revdeck.json",
         "schema": "revdeck-result.schema.json"
-      }
+      },
+      "artifacts": [
+        {
+          "name": "{sha256}_revdeck_transcript.json",
+          "content_type": "application/json",
+          "what": "long tool outputs"
+        }
+      ]
+    }
+  ],
+  "status": [
+    {
+      "dir": "GHIDRA_RESULTS_DIR",
+      "name": "status.json",
+      "schema": "status.schema.json",
+      "routes": [
+        "ghidra"
+      ]
     }
   ]
 }

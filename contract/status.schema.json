@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Queue of the Ghidra worker",
+  "description": "Written when the worker starts and finishes a drain, not while it analyses. An old file with waiting requests is normal during a long analysis.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 9
+    },
+    "updated_at": {
+      "type": "string",
+      "description": "ISO 8601, UTC"
+    },
+    "queued": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "waiting requests"
+    },
+    "running": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "claimed requests"
+    },
+    "failed": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "failed requests still in the folder"
+    },
+    "done": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "stored results"
+    }
+  },
+  "required": [
+    "version",
+    "updated_at",
+    "queued",
+    "running",
+    "failed",
+    "done"
+  ]
+}
