@@ -1,8 +1,8 @@
-"""#3587: Rev·Deck is built by CI (container-images.yml entry `revdeck`) for the ghidra stack.
+"""#3587: Rev·Deck is built by CI for the ghidra stack.
 
 The Dockerfile fetches the upstream source at a pinned commit; the installer
 pins the same commit for the legacy Compose build. The two must agree, and
-the image must keep running APIARY's ProxyFix shim.
+the image must keep running our ProxyFix shim.
 """
 
 import importlib.util
@@ -15,11 +15,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
-DOCKERFILE = ROOT / "analysis/ghidra/revdeck-proxyfix/Dockerfile"
-SHIM = ROOT / "analysis/ghidra/revdeck-proxyfix/wsgi_proxyfix.py"
-INSTALLER = ROOT / "analysis/ghidra/install-analysis-host.sh"
-IMAGES = ROOT / ".github/container-images.yml"
+ROOT = Path(__file__).resolve().parents[1]
+DOCKERFILE = ROOT / "ghidra/revdeck-proxyfix/Dockerfile"
+SHIM = ROOT / "ghidra/revdeck-proxyfix/wsgi_proxyfix.py"
+INSTALLER = ROOT / "ghidra/install-analysis-host.sh"
 
 
 class RevdeckImageTest(unittest.TestCase):
@@ -103,12 +102,6 @@ class RevdeckImageTest(unittest.TestCase):
         external = [f for f in froms if f != "scratch"]
         self.assertEqual(len(external), 1)
         self.assertRegex(external[0], r"@sha256:[0-9a-f]{64}$")
-
-    def test_ci_row_builds_it(self) -> None:
-        self.assertRegex(
-            IMAGES.read_text(),
-            r"- image: revdeck\n\s+context: analysis/ghidra/revdeck-proxyfix\n",
-        )
 
 
 if __name__ == "__main__":

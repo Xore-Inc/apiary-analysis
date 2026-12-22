@@ -1,5 +1,5 @@
 # /etc/default/honeypot-ghidra — host-specific settings for the Ghidra worker.
-# Installed by analysis/ghidra/install-analysis-host.sh if it does not exist;
+# Installed by ghidra/install-analysis-host.sh if it does not exist;
 # an existing file is never overwritten, so edits survive a re-install.
 #
 # Read by honeypot-ghidra-worker.service. Nothing here is a secret, but the
@@ -35,7 +35,7 @@ GHIDRA_SAMPLES_DIR=/var/lib/honeypot-sandbox/inbox/samples
 # Published on loopback by docker-compose.ghidra.yml.
 GHIDRA_API_BASE=http://127.0.0.1:9090
 # This worker's token for it (#3974), root 0600. How to create it:
-# swarm/stacks/ghidra/README.md, "Service tokens".
+# stacks/ghidra/README.md, "Service tokens".
 #GHIDRA_SERVICE_TOKEN_FILE=/etc/apiary/ghidra-service-token
 
 # Per-binary budget, in seconds. Longer than the container's own
@@ -97,7 +97,7 @@ GHIDRA_TRIAGE_MAX_FUNCTIONS=100
 # ── Static tools: fuzzy hashing and structural parsing (#85, #138) ──────────
 # ssdeep/tlsh (family clustering) and lief (structural parsing) via their own
 # sidecar container, published on loopback by docker-compose.ghidra.yml — see
-# that file and analysis/ghidra/statictools/server.py for why this is not a
+# that file and ghidra/statictools/server.py for why this is not a
 # host pip install.
 #
 # Set this empty to switch it off; results then carry "fuzzy_hashes": null and
@@ -107,7 +107,7 @@ STATICTOOLS_API_BASE=http://127.0.0.1:9091
 # ── Rev·Deck (#78) ───────────────────────────────────────────────────────────
 # A second, independent AI aid alongside GHIDRA_TRIAGE_API_BASE above, not a
 # replacement for it. On by default (#4078): the revdeck compose service
-# publishes on loopback, see docs/analysis/ghidra/revdeck/README.md. Same
+# publishes on loopback, see docs/ghidra/revdeck/README.md. Same
 # local-only rule as GHIDRA_TRIAGE_API_BASE.
 #
 # Set empty to disable every Rev·Deck path; results then carry "revdeck": null

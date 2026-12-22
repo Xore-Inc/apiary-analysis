@@ -27,7 +27,7 @@ old floor, and both ends clamp.
 No Ollama, no GPU and no network: `urllib.request.urlopen` is stubbed, and the
 assertions read the `timeout` the real transport would have been handed.
 
-Run: python analysis/ghidra/benchmarks/tests/test_request_timeout.py  (CI quality.yml)
+Run: python ghidra/benchmarks/tests/test_request_timeout.py  (CI quality.yml)
 """
 
 import importlib.util

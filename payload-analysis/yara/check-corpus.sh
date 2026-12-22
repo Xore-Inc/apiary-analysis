@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify that the vendored upstream YARA corpus is still the tree recorded in
-# analysis/yara/rules/upstream.lock, and that index.yar names files that exist.
+# payload-analysis/yara/rules/upstream.lock, and that index.yar names files that exist.
 #
 # Offline and always runs. It answers two questions that matter for a scanner
 # nobody watches:
@@ -15,29 +15,29 @@
 # Skips cleanly when nothing has been vendored yet: the sync is optional, and
 # the local rules work on their own.
 #
-# Usage: scripts/check-yara-corpus.sh [rules-dir]
+# Usage: payload-analysis/yara/check-corpus.sh [rules-dir]
 # rules-dir defaults to the real #1502 location; test_sync_yara.sh passes its
 # own throwaway fixture path explicitly instead, since scripts/ (repo-shared)
-# and analysis/yara/ (moved under arcane/home/honeypot-payload-analysis/) no
+# and payload-analysis/yara/ (moved under arcane/home/honeypot-payload-analysis/) no
 # longer sit at the same relative depth for dirname-arithmetic to bridge.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-rules="${1:-$root/arcane/home/honeypot-payload-analysis/analysis/yara/rules}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+rules="${1:-$root/payload-analysis/yara/rules}"
 dest="$rules/upstream"
 lock="$rules/upstream.lock"
 index="$rules/index.yar"
 
 if [ ! -e "$lock" ] && [ ! -d "$dest" ]; then
-  echo "no upstream corpus vendored - skipping (arcane/home/honeypot-payload-analysis/analysis/yara/sync-yara.sh adds one)"
+  echo "no upstream corpus vendored - skipping (payload-analysis/yara/sync-yara.sh adds one)"
   exit 0
 fi
 
 [ -f "$lock" ] || {
-  echo "$dest exists but $lock does not - run arcane/home/honeypot-payload-analysis/analysis/yara/sync-yara.sh" >&2; exit 1
+  echo "$dest exists but $lock does not - run payload-analysis/yara/sync-yara.sh" >&2; exit 1
 }
 [ -d "$dest" ] || {
-  echo "$lock exists but $dest does not - run arcane/home/honeypot-payload-analysis/analysis/yara/sync-yara.sh" >&2; exit 1
+  echo "$lock exists but $dest does not - run payload-analysis/yara/sync-yara.sh" >&2; exit 1
 }
 [ -f "$dest/MANIFEST" ] || {
   echo "missing $dest/MANIFEST" >&2; exit 1
@@ -83,7 +83,7 @@ if [ "$listed" != "$present" ]; then
 fi
 
 [ -f "$index" ] || {
-  echo "missing $index - run arcane/home/honeypot-payload-analysis/analysis/yara/sync-yara.sh" >&2; exit 1
+  echo "missing $index - run payload-analysis/yara/sync-yara.sh" >&2; exit 1
 }
 while read -r included; do
   [ -f "$rules/$included" ] || {

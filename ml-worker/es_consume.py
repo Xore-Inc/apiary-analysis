@@ -2,10 +2,10 @@
 
 Deliberately stdlib-only (this module has ZERO imports) so this exact file
 can be vendored as-is into any worker's environment, containerized or not --
-the same discipline `analysis/gpu-queue/gpu_queue.py` applies for the GPU
+the same discipline `gpu-queue/gpu_queue.py` applies for the GPU
 queue. Every vendored copy carries a contract test asserting byte-for-byte
-equality with this canonical copy (`analysis/es-consume/fixtures` registries
-list every copy; `analysis/es-consume/tests/test_es_consume.py` walks the
+equality with this canonical copy (`es-consume/fixtures` registries
+list every copy; `es-consume/tests/test_es_consume.py` walks the
 registry on every CI run).
 
 Two patterns live behind these functions; docs/ES-CONSUME-PATTERNS.md is the
@@ -54,11 +54,11 @@ advance_checkpoint's ordering argument (everything already read sorts at or
 before anything not yet read, so advancing only as far as what's in hand
 cannot skip anything -- the remainder arrives on the next poll).
 
-Contract tests: analysis/es-consume/tests/test_es_consume.py (canonical),
+Contract tests: es-consume/tests/test_es_consume.py (canonical),
 ml-worker/tests/test_es_consume_vendoring.py (copy validity), and
 arcane/home/honeypot-attacker-identity-worker/attacker-identity-worker/
 esconsume_test.go drive the SAME fixture stream
-(analysis/es-consume/fixtures/es-consume-parity.json) through this module and
+(es-consume/fixtures/es-consume-parity.json) through this module and
 through the Go reference implementation, asserting identical consumed-event
 sequences and identical resulting checkpoints -- behavioural parity across
 languages, the property a vendored-copy byte check cannot give you.
@@ -68,7 +68,7 @@ languages, the property a vendored-copy byte check cannot give you.
 VENDORED_COPY_REGISTRY = (
     # Canonical location first; every following entry must match it
     # byte-for-byte. Append a consumer's copy here when vendoring.
-    "analysis/es-consume/es_consume.py",
+    "es-consume/es_consume.py",
     "ml-worker/es_consume.py",
 )
 

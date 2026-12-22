@@ -1,5 +1,5 @@
 # LEGACY since #3587: the benchmark Ollama is the swarm stack `llm-bench`
-# (swarm/stacks/llm-bench), deployed by Arcane, scaled to 0 outside a run.
+# (stacks/llm-bench), deployed by Arcane, scaled to 0 outside a run.
 # The service here is behind the `legacy` profile and is the rollback: the
 # stopped container llm-bench-ollama (restart=no, #3956). A plain
 # `docker compose up -d` starts nothing.
@@ -10,10 +10,10 @@
 # imported from verified GGUF files, see docs/llm-benchmark.md).
 #
 # Same image and the same runtime knobs as the live llm_ollama service
-# (swarm/stacks/llm/stack.yml), so throughput and VRAM measured here carry
+# (stacks/llm/stack.yml), so throughput and VRAM measured here carry
 # over to production unchanged.
 #
-#   docker compose -p llm-bench -f analysis/llm-bench/compose.yml up -d
+#   docker compose -p llm-bench -f llm-bench/compose.yml up -d
 #
 # The harness reaches it on the container's address on the internal network
 # (`python -m llmbench url` prints it); nothing is published on a host port.

@@ -1,4 +1,4 @@
-"""Sigma half of scripts/upstream-rule-feeds.py (#4339).
+"""Sigma half of feeds/upstream-rule-feeds.py (#4339).
 
 SigmaHQ release packages (core+ and the emerging-threats add-on, DRL 1.1) are
 converted with pySigma's Elasticsearch Lucene backend to queries over the

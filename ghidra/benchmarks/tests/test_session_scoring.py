@@ -10,7 +10,7 @@ tests pin the split: vocabulary recall stays scored and is reported as
 its own boolean; only MITRE correctness, forbidden content, and severity
 can fail critical_ok.
 
-Run: python analysis/ghidra/benchmarks/tests/test_session_scoring.py  (CI quality.yml)
+Run: python ghidra/benchmarks/tests/test_session_scoring.py  (CI quality.yml)
 """
 
 import importlib.util

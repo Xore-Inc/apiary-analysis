@@ -197,7 +197,7 @@ do_run() { # tier slug tag n
     docker exec ghidra-ollama-1 ollama stop "$tag" >/dev/null 2>&1
     sleep 5
     echo "$(date -u +%H:%M:%S) start $tier $slug run$n try$try"
-    timeout 10800 python3 analysis/ghidra/benchmarks/corpus/record_baseline.py \
+    timeout 10800 python3 ghidra/benchmarks/corpus/record_baseline.py \
       --tier "$tier" $extra --model "$tag" \
       --operator "$OPERATOR" --provenance synthetic \
       --output "$out" >"$BASE/logs/x_tier${tier}_${slug}_run${n}_try${try}.log" 2>&1

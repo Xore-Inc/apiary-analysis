@@ -10,7 +10,7 @@ Status: research for [issue #598](https://github.com/Xore/APIARY/issues/598), 20
 > **Superseded in part — read this first.** This is the CPU-only research
 > pass. The *measured* three-engine comparison it asked for was run
 > afterwards and is recorded in
-> `analysis/ghidra/benchmarks/engine-benchmark/README.md` (2026-08-06, on the
+> `ghidra/benchmarks/engine-benchmark/README.md` (2026-08-06, on the
 > RTX 4000 Ada 20GB, extended by #832's settings tuning). It **overturns §6
 > and §7**: real-card performance was in fact measured, and vLLM's "refuses to
 > start" failure turned out to be specific to the *previous* 8GB Quadro
@@ -35,9 +35,9 @@ the model-selection decision it's paired with. It evaluates the inference
 ## Why this exists
 
 Ollama is the only local-LLM backend used anywhere in this repo today
-(`llm-worker/worker.py`'s `OllamaClient`, `analysis/ghidra/worker/ghidra-worker.py`'s
+(`llm-worker/worker.py`'s `OllamaClient`, `ghidra/worker/ghidra-worker.py`'s
 AI triage, both against the same `ghidra-ollama-1` container; and
-`analysis/ghidra/models/model-governance.py`'s entire approval/drift-check
+`ghidra/models/model-governance.py`'s entire approval/drift-check
 pipeline is built directly around Ollama's own `/api/tags`/`/api/version`
 APIs). No comparison against llama.cpp (the inference engine Ollama itself
 wraps) or vLLM (the throughput-oriented alternative) had been done. #598 asked
@@ -45,7 +45,7 @@ for one, explicitly allowing "switch, and rearchitect" as a valid outcome.
 
 (Still true of the *deployed* stack: `arcane/manifests/home-production.json`
 deploys no llama.cpp or vLLM service. Both now appear in benchmark scripts
-under `analysis/ghidra/benchmarks/` — measured, not depended on. See the
+under `ghidra/benchmarks/` — measured, not depended on. See the
 status banner above.)
 
 ## Method
@@ -64,8 +64,8 @@ generation tests; `nomic-ai/nomic-embed-text-v1.5-GGUF` (Q4_K_M) for the
 embeddings test. Images: `ghcr.io/ggml-org/llama.cpp:server`/`:full`,
 `ghcr.io/mostlygeek/llama-swap:cpu`, `ollama/ollama:0.32.0` (this repo's own
 pinned version *at the time*; production has since moved to
-`ollama/ollama:0.34.4` in `analysis/ghidra/docker-compose.ghidra.yml` and
-`analysis/ghidra/models/approved-models.json`), `vllm/vllm-openai:latest`
+`ollama/ollama:0.34.4` in `ghidra/docker-compose.ghidra.yml` and
+`ghidra/models/approved-models.json`), `vllm/vllm-openai:latest`
 (v0.26.0).
 
 ## 1. Structured output enforcement
@@ -175,7 +175,7 @@ instances with strict, static VRAM partitions instead of dynamic sharing).
 > every stored assessment now records a `slot_generation` fingerprint (read
 > from Ollama's `/api/ps`) naming the resident instance that answered, so two
 > results are never compared as though one instance produced both — see
-> `docs/analysis/ghidra/AI_TRIAGE.md`. This is attributed to a warm **Ollama**
+> `docs/ghidra/AI_TRIAGE.md`. This is attributed to a warm **Ollama**
 > slot specifically; the llama.cpp result below is not stated to have
 > exercised an equivalent long-lived warm-slot regime, so it stands as
 > measured. What the finding removes is this section's *premise* — that the
@@ -224,7 +224,7 @@ prompt-processing (`pp`) and text-generation (`tg`) tokens/sec numbers.
 confirmed ~20GB) on the real GPU, and compare against Ollama's own measured
 throughput for the same model (`docs/local-llm-model-evaluation.md` already
 has some of these numbers). **Partly done, on a different model** — the later
-three-engine run in `analysis/ghidra/benchmarks/engine-benchmark/README.md`
+three-engine run in `ghidra/benchmarks/engine-benchmark/README.md`
 did measure decode throughput on the real 20GB card (llama.cpp ~21.4, Ollama
 ~21.5, vLLM ~23.1 tok/s), but against the merged REx86 f16 7B weights, not
 `qwen3:14b`. The `qwen3:14b`-specific comparison is still outstanding.
@@ -257,7 +257,7 @@ it refuses to start.
 > image. On the current 20GB RTX 4000 Ada Generation, `vllm/vllm-openai:latest`
 > (v0.26.0) starts cleanly, loads a 7B model, completes `torch.compile`
 > warmup and serves correct completions — recorded in the "Side finding"
-> section of `analysis/ghidra/benchmarks/engine-benchmark/README.md`. The
+> section of `ghidra/benchmarks/engine-benchmark/README.md`. The
 > failure above was observed on the *previous* 8GB Quadro RTX 4000.
 >
 > Whether the mainline image has any CPU-only path at all is therefore
@@ -297,7 +297,7 @@ contract) replaced Ollama:
   `/v1/chat/completions`'s `response_format` shape instead of `/api/chat`'s
   `format`; digest verification (`model_digest()`) rewritten to hash the
   local GGUF file instead of querying `/api/tags`.
-- `analysis/ghidra/worker/ghidra-worker.py` — **no client-shape change needed**,
+- `ghidra/worker/ghidra-worker.py` — **no client-shape change needed**,
   as of the current code. It already speaks an OpenAI-compatible `/v1` chat
   dialect (`GHIDRA_TRIAGE_API_BASE`, default `http://127.0.0.1:11434/v1`) and
   does so deliberately: the worker records that this is what makes "llama.cpp's
@@ -307,13 +307,13 @@ contract) replaced Ollama:
   `slot_generation` (#2646); the code already handles a server that is not
   Ollama, recording `unavailable`. This line was a real cost when this doc was
   written and is no longer one.
-- `analysis/ghidra/models/model-governance.py` — the largest rewrite. Its
+- `ghidra/models/model-governance.py` — the largest rewrite. Its
   entire `collect_snapshot()`/drift-comparison model is built around Ollama's
   registry APIs and Docker-image-reference identity; every field in
   `approved-models.json`'s `runtime` block (`ollama_version`,
   `ollama_image`, `ollama_repo_digest`) would need a llama.cpp-shaped
   equivalent (llama.cpp binary version/commit, GGUF file hash).
-- `analysis/ghidra/docker-compose.ghidra*.yml`, `llm-worker/docker-compose.*.yml`
+- `ghidra/docker-compose.ghidra*.yml`, `llm-worker/docker-compose.*.yml`
   — swap the `ollama/ollama` service for `llama.cpp` + `llama-swap` (two
   containers replacing one).
 - `docs/gpu-llm-analysis-worker.md`, `docs/gpu-ml-worker-acceleration.md`,
@@ -366,7 +366,7 @@ serving — not the current shared, bursty, multi-workload shape.
   promoted under #568/#569) on the real card, side-by-side with Ollama's own
   numbers, to get the actual performance data this research couldn't gather.
   (Partly superseded: the three-engine run in
-  `analysis/ghidra/benchmarks/engine-benchmark/README.md` gathered real-card
+  `ghidra/benchmarks/engine-benchmark/README.md` gathered real-card
   throughput for llama.cpp/Ollama/vLLM, but on REx86 f16 7B weights. The
   `qwen3:14b` case is still open.)
 - Resolve the 768-vs-384 embedding-dimension discrepancy (§7) before #151's

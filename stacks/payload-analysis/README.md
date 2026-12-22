@@ -8,7 +8,7 @@ place of `network_mode: none`. They reuse the named volumes `dionaea-lib`,
 `dashboard-state` and `yara-results` and the same host binds.
 `dedupe-payloads.py` is the swarm config `payload-analysis_dedupe_script_vN`
 from `configs/` (kept equal to the Compose copy by
-`scripts/tests/test_4806_payload_analysis_stack.py`; bump `N` when it changes).
+`tests/test_4806_payload_analysis_stack.py`; bump `N` when it changes).
 
 The Compose services stay as `legacy` rollback copies.
 

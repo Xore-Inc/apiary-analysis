@@ -9,17 +9,17 @@ set -eu
 # so this deploys to that path rather than wherever this repo is checked out.
 # Everything below is idempotent -- safe to re-run after a reboot.
 #
-# Run from the repo:  sh arcane/home/rex86-eval/setup.sh
+# Run from the repo:  sh rex86-eval/setup.sh
 
-STACK_SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+STACK_SRC=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)
 STACK=/var/dockge/stacks/rex86-eval
 # Where the APIARY checkout actually is. This script is normally run FROM a
-# checkout (sh arcane/home/rex86-eval/setup.sh), so git tells us the real
-# root; APIARY_REPO overrides it for a deployed copy whose ../../.. is just
+# checkout (sh rex86-eval/setup.sh), so git tells us the real
+# root; APIARY_REPO overrides it for a deployed copy whose .. is just
 # a stack directory. Deriving it by walking up from $STACK_SRC instead is
 # what broke on the homeserver: there, the stack lives at
 # /var/dockge/stacks/rex86-eval and the repo is elsewhere entirely.
-REPO="${APIARY_REPO:-$(git -C "$STACK_SRC" rev-parse --show-toplevel 2>/dev/null || echo "$STACK_SRC/../../..")}"
+REPO="${APIARY_REPO:-$(git -C "$STACK_SRC" rev-parse --show-toplevel 2>/dev/null || echo "$STACK_SRC/..")}"
 
 echo "==> repo:    $REPO"
 echo "==> stack:   $STACK"
@@ -38,7 +38,7 @@ docker compose -f "$STACK_SRC/compose.yml" up -d
 # The three scoring files must exist in the repo before anything starts; the
 # harness links them into /work once the container is up.
 for f in engine-benchmark/corpus_eval.py corpus/manifest.json corpus/rev_cases_v2_rubric.json; do
-  [ -f "$REPO/analysis/ghidra/benchmarks/$f" ] || {
+  [ -f "$REPO/ghidra/benchmarks/$f" ] || {
     echo "FATAL: missing $f in the repo" >&2
     exit 1
   }
@@ -66,9 +66,9 @@ docker exec rex86-eval true 2>/dev/null || {
 echo "==> linking the scoring harness into /work"
 docker exec rex86-eval bash -lc '
   set -e
-  ln -sf /repo/analysis/ghidra/benchmarks/engine-benchmark/corpus_eval.py /work/corpus_eval.py
-  ln -sf /repo/analysis/ghidra/benchmarks/corpus/manifest.json         /work/manifest.json
-  ln -sf /repo/analysis/ghidra/benchmarks/corpus/rev_cases_v2_rubric.json /work/rev_cases_v2_rubric.json
+  ln -sf /repo/ghidra/benchmarks/engine-benchmark/corpus_eval.py /work/corpus_eval.py
+  ln -sf /repo/ghidra/benchmarks/corpus/manifest.json         /work/manifest.json
+  ln -sf /repo/ghidra/benchmarks/corpus/rev_cases_v2_rubric.json /work/rev_cases_v2_rubric.json
   ls -l /work/corpus_eval.py /work/manifest.json /work/rev_cases_v2_rubric.json
 '
 
@@ -98,5 +98,5 @@ docker exec rex86-eval bash -lc "python3 -c 'import json,sys; json.load(open(\"/
 
 echo
 echo "rex86-eval is up. Next:"
-echo "  sh analysis/ghidra/benchmarks/model-quant-benchmark/rex86_run_all.sh"
+echo "  sh ghidra/benchmarks/model-quant-benchmark/rex86_run_all.sh"
 echo "(one GPU, one driver at a time -- do not run it alongside the #1947 sweep.)"

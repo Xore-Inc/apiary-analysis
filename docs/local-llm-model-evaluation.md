@@ -22,7 +22,7 @@ Status: completed for [issue #144](https://github.com/Xore/APIARY/issues/144) an
 >   the #144 and #568 tables are therefore **undetermined from the repo**, not
 >   confirmed and not contradicted. The approved `qwen3:14b@bdbd181c33f2…` and
 >   `context_tokens: 32768` of the #568 Decision *are* confirmed against
->   `analysis/ghidra/models/approved-models.json`.
+>   `ghidra/models/approved-models.json`.
 > - **The archive is a different vintage from #568.** The stored runs are the
 >   2026-08-25→29 #1795b / #1947-wave2 / #1805c / #1947seq rounds; #568 was
 >   measured 2026-08-05. Where the two overlap they differ (`qwen3:8b` sessions
@@ -135,7 +135,7 @@ metadata of the artifact that is actually loaded.
 
 ## Benchmark
 
-`analysis/ghidra/benchmarks/evaluate-models.py` uses only synthetic evidence,
+`ghidra/benchmarks/evaluate-models.py` uses only synthetic evidence,
 reserved TEST-NET addresses, fake domains, and fake credentials. It never
 executes sample text, manages containers or processes, or calls an external
 model service.
@@ -400,7 +400,7 @@ and remains in the mode-0700 operator archive on the analysis host. It is not
 committed because it contains full model replies. The reviewed manifest,
 generated approval record, gate thresholds, drift workflow, promotion, and
 rollback instructions live in
-[`analysis/ghidra/models/`](analysis/ghidra/models/README.md). That manifest,
+[`ghidra/models/`](ghidra/models/README.md). That manifest,
 not a mutable tag or this prose table, is the runtime source of truth.
 
 ## Issue #568 re-evaluation (real 20GB card)
@@ -497,7 +497,7 @@ completed Ghidra analyses, zero `cowrie.session.file_download` events, real
 captured session command text currently 0–80 characters). It reinforces
 rather than overturns the synthetic-benchmark ranking, and is exactly the
 kind of check `probe-gpu-capabilities.py` (see
-[`analysis/ghidra/benchmarks/README.md`](analysis/ghidra/benchmarks/README.md))
+[`ghidra/benchmarks/README.md`](ghidra/benchmarks/README.md))
 is meant to make a recurring practice once more real captures accumulate,
 not a one-time substitute for the synthetic gates.
 
@@ -528,7 +528,7 @@ Ghidra's slot was requalified (not just VRAM-swept) at `context_tokens:
 32768` under the exact production manifest gates — identical scores to the
 16,384 run (97.5% ghidra, 97.0% sessions, 87.5% revdeck), zero gate
 regressions. `OLLAMA_CONTEXT_LENGTH` raised from 16384 to 32768 in
-`analysis/ghidra/docker-compose.ghidra.yml` on that evidence, not on the
+`ghidra/docker-compose.ghidra.yml` on that evidence, not on the
 VRAM sweep alone. `LLM_CONTEXT_LENGTH`'s production clamp
 (`llm-worker/worker.py`, hard-bounded to exactly 8192) is left as-is: real
 session data doesn't need more, and raising a *code-level* clamp without a
@@ -553,7 +553,7 @@ revdeck), replacing `qwen3:8b`, `qwen3.5:9b`, and
 model swap, then the `context_tokens: 32768` requalification. Both are
 `eligible: true` with zero gate failures against the exact production
 contract. See
-[`analysis/ghidra/models/approval-record.md`](analysis/ghidra/models/README.md)
+[`ghidra/models/approval-record.md`](ghidra/models/README.md)
 for the current approved state; that file, not this prose, is authoritative.
 
 Unifying all three slots to one model tag was not a goal going in — #144's
@@ -1104,7 +1104,7 @@ expected, not a discovery.
 | answers not ending in a full stop | **1 of 17** | **0 of 17** |
 | per-case diff | 5 of 17 differ — fine-tune wins 4, base wins 1 | |
 
-New artefacts: `analysis/ghidra/benchmarks/corpus/tierA_base_qwen25coder7b_cap2048_run1.json`
+New artefacts: `ghidra/benchmarks/corpus/tierA_base_qwen25coder7b_cap2048_run1.json`
 and `tierA_whiterabbitneo_7b_cap2048_run1.json`. The 512-token run and its
 `run2` twin are untouched.
 
@@ -1674,7 +1674,7 @@ tier* — real Ghidra output, refined, re-fed to the triage model — which is
 
 The blocker is concrete and worth writing down, because the CLI looks like it
 already supports this. `TIERS = ("A", "B", "C")`
-(`analysis/ghidra/benchmarks/transcripts.py:58`) and both
+(`ghidra/benchmarks/transcripts.py:58`) and both
 `record_baseline.py:682` and `evaluate-models.py:1145` accept `--tier C`. But
 `record_baseline.py` has exactly one non-A evidence loader,
 `load_tier_b_evidence()`, and the per-build branch is
@@ -1829,7 +1829,7 @@ here.
 
 **Nothing promotes. The approved slots stay exactly as they are** —
 `qwen3:14b` (`bdbd181c33f2`) on ghidra, revdeck and sessions, per
-`analysis/ghidra/models/approved-models.json`. Nothing in this section touches
+`ghidra/models/approved-models.json`. Nothing in this section touches
 `approved-models.json`, and `model-governance.py promote` is not invoked.
 
 The answer to #1804's question — *are there domain-specialised models that beat a
@@ -1957,7 +1957,7 @@ the official base repo.
 Roster = 91 measured tags in `docs/benchmarks/matrices/round7-cold-baseline.json`
 + the 5 `PULL_FAILED` tags named in the round-7 section above + 4 T0 tags in
 `t0-rex86-cold.json` + `sentinel-r3` + the 7 R2 dynamic-ladder tags
-(`analysis/ghidra/benchmarks/corpus/models_round7.txt`).
+(`ghidra/benchmarks/corpus/models_round7.txt`).
 
 | disposition | lines | meaning |
 |---|---:|---|
@@ -2094,7 +2094,7 @@ done here, so those rows stay BLOCKED-SOURCE.
 The #3172/#3199 eval (`/home/xore/dispatch-3172-colibri-eval/REPORT.md`,
 against `f028d26`, 2026-09-13) recorded a hard blocker that no longer
 exists: the pinned scorer always sends `"seed": 144`
-(`analysis/ghidra/benchmarks/corpus/record_baseline.py:396`), and colibri
+(`ghidra/benchmarks/corpus/record_baseline.py:396`), and colibri
 answered `HTTP 400 … Per-request seeds are not supported yet`, forcing an
 adapter. At `ce370e87` that is fixed — `c/openai_server.py:3095` now reads
 "`seed` is accepted for request-shape compatibility and silently discarded: this

@@ -12,12 +12,12 @@ that issue asked for and the resulting policy.
 (`sudo du -sh .../models/{blobs,manifests}` → 492G / 200K — the manifests
 themselves are negligible; it is all weights).
 
-`analysis/ghidra/models/audit-blob-retention.sh` (added by this change)
+`ghidra/models/audit-blob-retention.sh` (added by this change)
 classifies every pulled model against two sources:
 
 1. **Live-service tags** — read straight from config: `approved-models.json`'s
    three slot artifacts (all `qwen3:14b`), `llm-worker/.env.example`'s
-   `LLM_MODEL` default, `honeypot-galah/compose.yml`'s `LLM_MODEL`
+   `LLM_MODEL` default, the running galah service's `LLM_MODEL`
    (`qwen2.5:7b-instruct-q4_K_M`), and `vault-worker/.env.example`'s
    `VAULT_EMBEDDING_MODEL` (`nomic-embed-text:latest`).
 2. **Roster files** passed as arguments — the paused #1947 benchmark's own
@@ -64,7 +64,7 @@ own baseline."
    disabled by `VAULT_EMBEDDING_ENABLED=false` but pinned for when it is
    turned on).
 5. **A model bump changes what's "live"** — if `approved-models.json`,
-   `llm-worker/.env.example`, `honeypot-galah/compose.yml` or
+   `llm-worker/.env.example`, galah's `LLM_MODEL` or
    `vault-worker/.env.example` change which tag they reference, the old tag
    drops out of the live set on the next audit run; it isn't removed
    automatically, and shouldn't be until the new tag has actually been

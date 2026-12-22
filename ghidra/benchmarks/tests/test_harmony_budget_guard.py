@@ -24,7 +24,7 @@ declares.
 No Ollama and no GPU: `urllib.request.urlopen` is stubbed, and the assertions
 read the exact bytes that would have been sent.
 
-Run: python analysis/ghidra/benchmarks/tests/test_harmony_budget_guard.py  (CI quality.yml)
+Run: python ghidra/benchmarks/tests/test_harmony_budget_guard.py  (CI quality.yml)
 """
 
 import importlib.util

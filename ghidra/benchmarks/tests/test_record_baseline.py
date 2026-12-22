@@ -1130,7 +1130,7 @@ class HarmonyServingTest(unittest.TestCase):
 
 
 # #3172: this block sat above HarmonyServingTest, so the CI row that runs this
-# file as a script (`python analysis/ghidra/benchmarks/tests/
+# file as a script (`python ghidra/benchmarks/tests/
 # test_record_baseline.py`) stopped reading at line 880 and reported 62 of the
 # 67 tests pytest collects -- the four harmony tests covering the #2233
 # adaptation and its refusal never ran in CI at all, while pytest in a developer

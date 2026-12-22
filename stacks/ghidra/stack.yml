@@ -1,13 +1,13 @@
 # #4974 (epic #3587): the Ghidra tooling as one stack pinned to the
 # homeserver, in place of the Compose project `ghidra`
-# (analysis/ghidra/docker-compose.ghidra.yml, containers ghidra-*-1). The same
+# (ghidra/docker-compose.ghidra.yml, containers ghidra-*-1). The same
 # volumes and host ports; the Compose services stay there as the rollback
 # under the legacy profile (README.md).
 #
-# - ghidra, statictools: the CI builds of analysis/ghidra/service and
-#   analysis/ghidra/statictools (GHCR, by digest). No tool is removed.
+# - ghidra, statictools: the CI builds of ghidra/service and
+#   ghidra/statictools (GHCR, by digest). No tool is removed.
 # - revdeck: Rev·Deck at the pinned upstream commit with APIARY's ProxyFix
-#   shim baked in (analysis/ghidra/revdeck-proxyfix/Dockerfile).
+#   shim baked in (ghidra/revdeck-proxyfix/Dockerfile).
 # - ollama-loopback: not an Ollama server. It keeps 127.0.0.1:11434 working
 #   for the host units by forwarding to the untouched `llm` stack's Ollama
 #   on llm_ollama.
@@ -28,7 +28,7 @@
 # no-new-privileges (#3760).
 services:
   ghidra:
-    # Headless Ghidra behind the REST/queue wrapper (analysis/ghidra/service).
+    # Headless Ghidra behind the REST/queue wrapper (ghidra/service).
     image: ghcr.io/xore-inc/honeypot-ghidra@sha256:d71294d6617a762958ba683a6cb95d4370fbfe258a56a82086d790b18376f4f7
     labels:
       apiary.swarm.migration: ghidra
@@ -88,7 +88,7 @@ services:
         apiary.pause.reason: "the Ghidra tooling goes as one unit, together with llm, while the #3706 benchmark owns the GPU and 127.0.0.1:11434"
 
   statictools:
-    # ssdeep/tlsh, lief, capa and floss for the worker (analysis/ghidra/statictools).
+    # ssdeep/tlsh, lief, capa and floss for the worker (ghidra/statictools).
     image: ghcr.io/xore-inc/honeypot-ghidra-statictools@sha256:5c92e0ff617dc3bb020675a96a9e3132ae0d2e5b12ea6a1014c4e3434a2df672
     labels:
       apiary.swarm.migration: ghidra

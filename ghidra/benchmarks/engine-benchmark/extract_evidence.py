@@ -4,7 +4,7 @@ JSON evidence file, for use by real_corpus_eval.py. Purely mechanical,
 deterministic extraction -- no classification or family guessing here.
 String selection (>=6 printable chars, 200 longest, deduplicated) matches
 the production ai_triage evidence_shown convention (see ghidra-analysis-v1
-docs / analysis/ghidra/worker) so real-corpus prompts look like what the
+docs / ghidra/worker) so real-corpus prompts look like what the
 production triage pipeline actually shows a model, not a bespoke format.
 The matching 150-import budget is applied at presentation time, in
 run_real_corpus_eval.build_prompt (ghidra-worker.py's GHIDRA_TRIAGE_MAX_IMPORTS),

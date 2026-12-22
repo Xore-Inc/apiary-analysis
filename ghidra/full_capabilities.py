@@ -21,14 +21,14 @@ each assignment, since that convention is already followed throughout this
 pipeline (see e.g. REVDECK_API_BASE in worker/ghidra-worker.py).
 
 Usage:
-    analysis/ghidra/full_capabilities.py                     show current state
-    analysis/ghidra/full_capabilities.py --set KEY=VALUE      apply one override
-    analysis/ghidra/full_capabilities.py --preset all-on      apply a preset
-    analysis/ghidra/full_capabilities.py --env-file PATH      default /etc/default/honeypot-ghidra
+    ghidra/full_capabilities.py                     show current state
+    ghidra/full_capabilities.py --set KEY=VALUE      apply one override
+    ghidra/full_capabilities.py --preset all-on      apply a preset
+    ghidra/full_capabilities.py --env-file PATH      default /etc/default/honeypot-ghidra
 
 Presets:
     all-on    turn on every optional feature this pipeline supports, with
-              the same loopback defaults docs/analysis/ghidra/*.md use
+              the same loopback defaults docs/ghidra/*.md use
     minimal   turn off every optional feature; only deterministic Ghidra
               output remains
     defaults  remove every override this script or an operator has made;
@@ -101,7 +101,7 @@ def _source_label(path: Path):
     from outside the tree (tests probing miss shapes against synthetic
     files) keeps its own absolute path rather than raising."""
     try:
-        return str(path.relative_to(PIPELINE_DIR.parent.parent))
+        return str(path.relative_to(PIPELINE_DIR.parent))
     except ValueError:
         return str(path)
 
@@ -225,7 +225,7 @@ def show(env_values, inv):
 # different concern from the auto-discovered inventory above, and is the
 # one place this script is deliberately hand-maintained. Kept intentionally
 # small: only the true feature gates, matching the same defaults
-# docs/analysis/ghidra/*.md and worker/honeypot-ghidra.default.example use.
+# docs/ghidra/*.md and worker/honeypot-ghidra.default.example use.
 PRESETS = {
     "all-on": {
         "STATICTOOLS_API_BASE": "http://127.0.0.1:9091",

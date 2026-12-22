@@ -54,13 +54,13 @@ its purpose, so this stays split instead:
 Usage (hp-llm-worker's root filesystem is read-only, so `docker cp` into it
 fails -- pass this script's own source as `python3 -c` instead, which
 leaves stdin free for stage 0's data):
-  analysis/ghidra/benchmarks/probe-real-session-fetch.sh 7d 5 \
+  ghidra/benchmarks/probe-real-session-fetch.sh 7d 5 \
     > /tmp/real-sessions.json
   sudo docker exec -i hp-llm-worker python3 -c \
-    "$(cat analysis/ghidra/benchmarks/probe-real-session.py)" \
+    "$(cat ghidra/benchmarks/probe-real-session.py)" \
     < /tmp/real-sessions.json \
     > /tmp/real-session-prompts.json
-  analysis/ghidra/benchmarks/probe-real-session-run.sh \
+  ghidra/benchmarks/probe-real-session-run.sh \
     /tmp/real-session-prompts.json qwen3:14b
 
 Safety: stage 0 is read-only against Elasticsearch (_search queries,

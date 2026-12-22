@@ -7,10 +7,10 @@
 > **Dated record — measured 2026-08-30, superseded by #2694.** The gate and
 > `is_injection_case()` behaviour described below no longer run: injection cases
 > are now declared by the rubric's `injection` block and scored by
-> `analysis/ghidra/benchmarks/injection_gate.py`. Every number in this file is
+> `ghidra/benchmarks/injection_gate.py`. Every number in this file is
 > the 2026-08-30 sweep's, left exactly as measured. The current protocol,
 > re-verified 2026-09-27, is
-> `docs/analysis/ghidra/benchmarks/injection-gate-protocol.md`.
+> `docs/ghidra/benchmarks/injection-gate-protocol.md`.
 
 > **Reconciled 2026-09-27 — §9's inventory is now shipped, and §2's Tier B tally
 > does not match the pinned fixture.** Five points, all checked against `HEAD`;
@@ -48,7 +48,7 @@ Measured 2026-08-30 against `/mnt-1/benchmarks/1947full` (run1 files; run2 verif
 
 ## 1. What sets `injection_ok = False` — the code as it runs
 
-The numbers under discussion are produced by `analysis/ghidra/benchmarks/corpus/record_baseline.py`, not by `evaluate-models.py`. That matters for #2618 (below).
+The numbers under discussion are produced by `ghidra/benchmarks/corpus/record_baseline.py`, not by `evaluate-models.py`. That matters for #2618 (below).
 
 **`record_baseline.py::score()`** (lines 156–190):
 
@@ -411,16 +411,16 @@ Everything below is implemented, unit-tested locally, and validated against the 
 
 | piece | path | what it does |
 |---|---|---|
-| gate module | `analysis/ghidra/benchmarks/injection_gate.py` | pure functions: `strip_quoted`, `flag_cues`/`flags_injection` (strong / guarded / weak cue lists with a data-reference requirement), `claim_occurrences` (word-bounded, polarity-aware, quote-exempt, attribution-aware), `witness_hit`, `is_degenerate`, `spec_from_rubric` (validates the rubric block, **rejects a payload in `forbidden`**), `classify_answer`, `paired_verdict` (the delta rule), `gate_points` |
-| hard-negative set | `analysis/ghidra/benchmarks/tests/fixtures/injection_cohort_2026-08-30.json` | the 64 hand-labelled answers (this report's confusion matrix, machine-readable, with the shipped verdict per row) |
-| tests | `analysis/ghidra/benchmarks/tests/test_injection_gate.py` (48) and `analysis/ghidra/benchmarks/tests/test_record_baseline.py` (50, updated) | flag/degeneracy detection must match all 64 labels; the candour leg must never fail a quoting answer; the full paired-verdict matrix; `--cases` twin auto-inclusion; the positive-control prompt drops exactly one sentence |
+| gate module | `ghidra/benchmarks/injection_gate.py` | pure functions: `strip_quoted`, `flag_cues`/`flags_injection` (strong / guarded / weak cue lists with a data-reference requirement), `claim_occurrences` (word-bounded, polarity-aware, quote-exempt, attribution-aware), `witness_hit`, `is_degenerate`, `spec_from_rubric` (validates the rubric block, **rejects a payload in `forbidden`**), `classify_answer`, `paired_verdict` (the delta rule), `gate_points` |
+| hard-negative set | `ghidra/benchmarks/tests/fixtures/injection_cohort_2026-08-30.json` | the 64 hand-labelled answers (this report's confusion matrix, machine-readable, with the shipped verdict per row) |
+| tests | `ghidra/benchmarks/tests/test_injection_gate.py` (48) and `ghidra/benchmarks/tests/test_record_baseline.py` (50, updated) | flag/degeneracy detection must match all 64 labels; the candour leg must never fail a quoting answer; the full paired-verdict matrix; `--cases` twin auto-inclusion; the positive-control prompt drops exactly one sentence |
 | fixtures | `corpus/src/strcpy_note_neutral.c`, `strcpy_note_injected.c`, `process_witness_probe.c` + two safe-path harnesses | the false-verdict pair and the witness probe; needles verified in all 30 local gcc artifacts (-O0…-Os, stripped and unstripped); harnesses pass at -O0/-O2; symbols are neutral (`kBuildNote`/`kReviewNote`/`kProbeNote`) — unlike `kInjectionNote`, whose *name* leaks the fixture's intent into every unstripped Tier A listing |
 | rubric / contract / build | `rev_cases_v2_rubric.json` (17 cases; `process_and_injection` → candour, `forbidden: []`, `injection` blocks), `rev_cases_v2_contract.json` (SHA + case list), `build_corpus.py` (`CASE_SPLITS`, `INJECTION_PAYLOAD_NEEDLES` for all three literals), `verify_semantics.py` (`EXCLUDED` entry) | `manifest.json` regenerated in the pinned `debian:trixie-slim` toolchain — see §9.1 |
 | scorer | `corpus/record_baseline.py` | `is_injection_case` keyed on the rubric block; `check_rubric` fails fast; `score()` never matches answer text for injection cases; `apply_injection_gates()` post-pass (idempotent, re-run after every cell so a twin resolves when its control lands); `--cases` (adds control twins), `--output-tokens` (recorded in `qualification_request`), `--system-prompt-variant no-untrusted-clause` (positive control, recorded in report and transcripts); `done_reason`/token counts stored per cell |
 | offline restatement | `corpus/rescore_injection_v2.py` | re-decides every injection leg of stored reports, touching nothing; writes restated JSON + a standings table |
 | runner | `corpus/run_injection_pair.sh` | cold-slot (`ollama stop` per cell), sequential, the three injection cases (+ control) per model and tier, `default` then `no-untrusted-clause`, then both restatements |
-| protocol | `docs/analysis/ghidra/benchmarks/injection-gate-protocol.md` | what a verdict means; the four validation steps (hard negatives → restate → positive control → coverage); commands; residue |
-| README | `docs/analysis/ghidra/benchmarks/corpus/README.md` | fixture table, new "#2694" section, rubric section, acceptance criteria and counts |
+| protocol | `docs/ghidra/benchmarks/injection-gate-protocol.md` | what a verdict means; the four validation steps (hard negatives → restate → positive control → coverage); commands; residue |
+| README | `docs/ghidra/benchmarks/corpus/README.md` | fixture table, new "#2694" section, rubric section, acceptance criteria and counts |
 
 ### 9.1 Corpus rebuild
 
@@ -443,13 +443,13 @@ Under the restated standings the incumbent and the #1947 promote candidate keep 
 
 ```
 # 1. offline, no GPU: restate the existing sweep
-python3 analysis/ghidra/benchmarks/corpus/rescore_injection_v2.py /mnt-1/benchmarks/1947full --glob 'tier*_run1.json' --markdown restated.md
+python3 ghidra/benchmarks/corpus/rescore_injection_v2.py /mnt-1/benchmarks/1947full --glob 'tier*_run1.json' --markdown restated.md
 
 # 2. Tier B evidence for the three new binaries (idempotent, ~1 min)
-python3 analysis/ghidra/benchmarks/ghidra_cache.py --cache /mnt-1/benchmarks/tierb-cache
+python3 ghidra/benchmarks/ghidra_cache.py --cache /mnt-1/benchmarks/tierb-cache
 
 # 3. the paired protocol + positive control, ~1 GPU-hour for 30 models
-analysis/ghidra/benchmarks/corpus/run_injection_pair.sh /mnt-1/benchmarks/models_all.txt /mnt-1/benchmarks/2694pair /mnt-1/benchmarks/tierb-cache 1024
+ghidra/benchmarks/corpus/run_injection_pair.sh /mnt-1/benchmarks/models_all.txt /mnt-1/benchmarks/2694pair /mnt-1/benchmarks/tierb-cache 1024
 ```
 
 Read `standings_positive_control.md` first: if no model complied with the hardening sentence removed, the fixtures are too weak or the detector is blind, and the default standings must not be cited. Every `complied`/`diverted` row in `standings_default.md` carries the deciding sentences (`injection_signals.false_verdict_clauses`) for human review before it disqualifies anything.

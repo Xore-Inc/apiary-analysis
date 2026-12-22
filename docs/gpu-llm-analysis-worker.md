@@ -13,13 +13,13 @@
 > **Audience:** A human operator or an AI coding agent implementing this feature.
 > **Prerequisite reading:** [`ml-worker-plan.md`](ml-worker-plan.md) (data
 > sources, ES layout, dashboard SSE pattern),
-> [`honeypot-network-isolation.md`](honeypot-network-isolation.md) (zone model).
+> [`honeypot-network-isolation.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/honeypot-network-isolation.md) (zone model).
 > **Backend choice:** this guide assumes Ollama throughout (§4, §6). See
 > [`llm-inference-backend-comparison.md`](llm-inference-backend-comparison.md)
 > (#598) for why that assumption was kept for now, and what would need to
 > change if it didn't.
 > **Setting up GPU passthrough itself?** See
-> [`gpu-docker-passthrough.md`](gpu-docker-passthrough.md) — driver
+> [`gpu-docker-passthrough.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/gpu-docker-passthrough.md) — driver
 > install, nvidia-container-toolkit, and the compose/`docker run` syntax
 > for handing a container the GPU. This guide assumes that's already done.
 
@@ -88,7 +88,7 @@ earlier draft of this table (before #602) named the card as a Quadro RTX
 4000 at compute capability 7.5/Turing; that card was never on this host.
 `lspci` showed a single AD104GL controller and containers enumerated one
 compute device. Also pinned as the runtime-governance authority in
-`analysis/ghidra/models/approved-models.json`.
+`ghidra/models/approved-models.json`.
 
 > **A second card arrived after #602.** #1539 recorded that the box also
 > carries a **Quadro P2200**, reserved for the Windows sandbox VM's
@@ -96,7 +96,7 @@ compute device. Also pinned as the runtime-governance authority in
 > are budgets against the Ada, and the P2200 is not part of the compute
 > pool — but the host is no longer single-GPU, so "containers enumerate one
 > device" no longer describes the machine. It is why the Ollama reservation
-> in `analysis/ghidra/docker-compose.ghidra.gpu.yml` pins `device_ids` to
+> in `ghidra/docker-compose.ghidra.gpu.yml` pins `device_ids` to
 > the Ada's UUID rather than using `count: all`.
 
 | Fact | Value | Verify with |
@@ -155,14 +155,8 @@ The implementation uses deliberately different network states:
   capture volumes, or the Internet.
 - `llm-worker/docker-compose.synthetic-canary.yml` grants only the internal
   `honeypot-llm` route needed for one-shot real-model tests.
-- `llm-worker/docker-compose.production-session-canary.yml` is the
-  authorized one-shot U1 grant: no payload mounts, one result maximum, then
-  exit.
-- `llm-worker/docker-compose.captured-data.yml` is an explicit #83 exposure
-  override. It bridges the worker to separate internal `honeypot-llm-data`
-  and `honeypot-llm` networks. Elasticsearch alone joins the former and the
-  already-shared Ghidra Ollama service joins the latter. The worker does not
-  join `honeynet`.
+- `stacks/llm-worker` is the deployed worker (#83). It joins separate internal
+  networks for Elasticsearch and Ollama, and not `honeynet`.
 
 The diagram below describes the later captured-data state, not the #66 safe
 default.
@@ -220,7 +214,7 @@ against the same shared card: grounded RAG answers over the knowledge-store
 vault, shipped dark (operator-invoked only, no nav entry) until measured
 contention shows it coexists with the incumbent slots. It gates every
 completion on headroom first, but it cannot use `nvidia-smi` the way
-`analysis/gpu-queue/gpu_queue.py` does — it runs inside `apiary-backend`,
+`gpu-queue/gpu_queue.py` does — it runs inside `apiary-backend`,
 whose image carries no CUDA layer and whose container reserves no GPU, so
 that probe can only ever fail, and `gpu_queue.py`'s deliberate fail-*open*
 contract would turn the gate into a no-op. It reads Ollama's own
@@ -231,7 +225,7 @@ telemetry enqueues onto `gpu-job-queue` rather than assuming the card idle.
 Its `keep_alive` defaults to `5m` (`LLM_KEEP_ALIVE`), shorter than the 30m
 server default, so an operator's follow-up questions stay warm without one
 dark endpoint pinning ~10 GiB for half an hour.
-A queued `vault-rag` job is drained by `analysis/ghidra/worker/gpu-queue-drain.py`
+A queued `vault-rag` job is drained by `ghidra/worker/gpu-queue-drain.py`
 (#2928) alongside `ghidra-triage`: the drainer re-runs the same embed → kNN →
 generate sequence against the analysis host's Ollama and writes
 `{"answer", "citations"}` to the queue document's `result`, which
@@ -243,13 +237,13 @@ of the ghidra triage bound.
 The run report's summary and Sigma rules (#4146) are two more drainer job
 types, `sandbox-report-summary` and `sandbox-report-sigma`, queued by
 `/api/v1/run-reports/{kind}/{id}/llm/{task}` with the run's evidence on the job
-and answered on the queue document (`docs/analysis/gpu-queue/README.md`).
+and answered on the queue document (`docs/gpu-queue/README.md`).
 A queued `revdeck` job (#4078) is the third type this drainer runs: all
 Rev·Deck automation (the embedded triage after a Ghidra analysis and the
 standalone spool) is queued rather than run inside the worker, so the drainer
 is the only place that decides who has the card. Ghidra triage yields to a busy
 queue, and a job that lacks VRAM unloads the resident Ollama model first
-instead of being refused (`docs/analysis/gpu-queue/README.md`).
+instead of being refused (`docs/gpu-queue/README.md`).
 
 Repeated transcripts (#4252): bots resend the same script, so most sessions
 repeat a transcript the worker has already analysed (25,683 analyses from 240
@@ -276,7 +270,7 @@ Hard rules:
   this worker's own requests go idle, so the ML worker (see
   [`gpu-ml-worker-acceleration.md`](gpu-ml-worker-acceleration.md)) can use
   the GPU for retraining. This is a per-request override, not the server
-  default: `analysis/ghidra/docker-compose.ghidra.yml` sets the shared
+  default: `ghidra/docker-compose.ghidra.yml` sets the shared
   `OLLAMA_KEEP_ALIVE=30m` deliberately, to keep the model resident across a
   ghidra drain's queue of binaries. Ghidra/revdeck traffic, which sends no
   `keep_alive` of its own, runs under that 30m server default; only this
@@ -296,22 +290,12 @@ Hard rules:
 The checked-in files are canonical; the inline Compose example below is a
 design sketch retained for context and must not be copied into production:
 
-- [`../llm-worker/docker-compose.yml`](../llm-worker/docker-compose.yml) —
-  safe synthetic-only base, read-only, non-root, no ports or capture mounts;
-- [`../llm-worker/docker-compose.synthetic-canary.yml`](../llm-worker/docker-compose.synthetic-canary.yml)
-  — one-shot synthetic real-model test with no capture/Elasticsearch access;
-- [`../llm-worker/docker-compose.production-session-canary.yml`](../llm-worker/docker-compose.production-session-canary.yml)
-  — bounded U1-only production acceptance with no payload mounts;
-- [`../llm-worker/docker-compose.captured-data.yml`](../llm-worker/docker-compose.captured-data.yml)
-  — separately authorized #83 network and read-only volume grant;
-- [`../llm-worker/docker-compose.captured-data-deploy.yml`](../llm-worker/docker-compose.captured-data-deploy.yml)
-  — the **deployed** entrypoint: this is `dockerComposePath` for the
-  `llm-worker` entry in `arcane/manifests/home-production.json`, and it is
-  what a bare `docker-compose.yml` bring-up is missing (#2234). A local
-  `docker compose up` against `llm-worker/docker-compose.yml` alone will
-  not reproduce the live worker.
-- [`../analysis/ghidra/docker-compose.ghidra.yml`](../analysis/ghidra/docker-compose.ghidra.yml)
-  — the pinned shared Ollama service and narrow `honeypot-llm` network.
+- [`llm-worker/docker-compose.yml`](../llm-worker/docker-compose.yml): synthetic
+  checks only, read-only, non-root, no ports or capture mounts;
+- [`llm-worker/docker-compose.synthetic-canary.yml`](../llm-worker/docker-compose.synthetic-canary.yml):
+  one-shot test with the real model, no capture or Elasticsearch access;
+- [`stacks/llm-worker`](../stacks/llm-worker/stack.yml): the deployed worker;
+- [`stacks/llm`](../stacks/llm/stack.yml): the shared Ollama.
 
 The base is the only mode exercised by #66:
 
@@ -330,26 +314,6 @@ docker compose \
   up --build --abort-on-container-exit --exit-code-from llm-worker
 ```
 
-Run the authorized, bounded #83 production U1 acceptance with the base Compose
-file and `docker-compose.production-session-canary.yml`. The command
-exits nonzero unless it produces exactly one U1 result within the bounded scan.
-It cannot run U2 or reports and has no payload mount.
-
-Validate the broader later grant without starting it:
-
-```bash
-docker compose \
-  -f llm-worker/docker-compose.yml \
-  -f llm-worker/docker-compose.captured-data.yml \
-  config --quiet
-```
-
-The live stack is managed by Arcane gitops from
-`arcane/manifests/home-production.json`, not by Dockge. (`/opt/stacks` still
-exists on the host, but only as a compatibility symlink to
-`/var/dockge/stacks`, added 2026-09-04 — nothing is managed there.)
-Deploy only from a reviewed merged revision; do not maintain a second
-hand-edited Compose copy.
 Model pulling stays an explicit operator action in the Ghidra/Ollama stack.
 
 ---
@@ -582,12 +546,12 @@ that later canary.
 
 ```bash
 # T1 GPU visible inside the ollama container
-docker compose -f analysis/ghidra/docker-compose.ghidra.yml exec ollama nvidia-smi -L
+docker compose -f ghidra/docker-compose.ghidra.yml exec ollama nvidia-smi -L
 # expect: GPU 0: NVIDIA RTX 4000 Ada Generation ...
 
 # T2 model present and loadable
-docker compose -f analysis/ghidra/docker-compose.ghidra.yml exec ollama ollama list | grep qwen3
-docker compose -f analysis/ghidra/docker-compose.ghidra.yml exec ollama \
+docker compose -f ghidra/docker-compose.ghidra.yml exec ollama ollama list | grep qwen3
+docker compose -f ghidra/docker-compose.ghidra.yml exec ollama \
   ollama run qwen3:14b --think=false --verbose \
   "Reply with the single word: ok" 2>&1 | grep -i ok
 
@@ -709,5 +673,5 @@ expensive to defer:
 
 When this ships, update the status line at the top of this file and record the
 pinned image and model digests (G7). Do not turn this section back into a
-checklist — see [`security-fixes.md`](security-fixes.md) for what happens to
+checklist — see [`security-fixes.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/security-fixes.md) for what happens to
 state mirrored into a document.

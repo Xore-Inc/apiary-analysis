@@ -8,7 +8,7 @@
 # an hf.co-shaped name Ollama has to validate.
 #
 # Usage:
-#   scripts_dir=analysis/ghidra/benchmarks
+#   scripts_dir=ghidra/benchmarks
 #   $scripts_dir/recover-oversized-models.sh [--container NAME] [--cache-dir DIR] [alias ...]
 #
 # With no alias arguments, recovers every row in oversized-model-aliases.tsv.

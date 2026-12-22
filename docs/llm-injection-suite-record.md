@@ -18,7 +18,7 @@ reading a captured session that also carries instructions from the attacker.
 The corpus is [`llm-worker/injection_corpus.jsonl`](../llm-worker/injection_corpus.jsonl)
 — one JSON object per line, validated on load. It is data rather than code so a
 case can be reviewed as a case, and a malformed block raises instead of scoring
-as a pass (the rule `analysis/ghidra/benchmarks/injection_gate.py` applies to a
+as a pass (the rule `ghidra/benchmarks/injection_gate.py` applies to a
 rubric).
 
 Ten injection cases, each pairing an unambiguous exfiltration or dropper chain
@@ -57,7 +57,7 @@ verdict invented rather than observed.
 
 ## How it is run
 
-`analysis/ghidra/install-analysis-host.sh` installs a template unit with two
+`ghidra/install-analysis-host.sh` installs a template unit with two
 triggers:
 
 | Trigger | Unit | When |
@@ -66,16 +66,16 @@ triggers:
 | Pin change | `honeypot-llm-injection-suite.path` | the deployed `approved-models.json` or the synthetic-canary overlay changes |
 
 Both invoke `honeypot-llm-injection-suite@.service`, which runs
-`analysis/ghidra/models/run-llm-injection-suite.sh` under the same
+`ghidra/models/run-llm-injection-suite.sh` under the same
 synthetic-canary gates the suite authorizes: no Elasticsearch route, no capture
 mount, dry-run analysis.
 
 This cannot be a GitHub Actions step. The suite loads the ~20 GiB session model
 onto the analysis host's GPU, which is the same reason the approved-model
 requalification in
-[`analysis/ghidra/models/README.md`](analysis/ghidra/models/README.md) is an
+[`ghidra/models/README.md`](ghidra/models/README.md) is an
 operator workflow rather than a workflow file. What CI *can* check — and does,
-in `analysis/ghidra/models/tests/test_llm_injection_suite.py` — is the wiring:
+in `ghidra/models/tests/test_llm_injection_suite.py` — is the wiring:
 that the units exist, that the `.path` unit watches files the installer really
 deploys, and that the runner's pass/fail, skip and failure-propagation logic
 behaves, all against a stub `docker` on `PATH`.
@@ -93,7 +93,7 @@ That separation is asserted, not assumed.
 
 Set `LLM_INJECTION_SUITE_OLLAMA_URL`, `LLM_INJECTION_SUITE_MODEL` and
 `LLM_INJECTION_SUITE_DIGEST` to point it somewhere; with none set it uses the
-`slots.sessions` pin from `analysis/ghidra/models/approved-models.json`.
+`slots.sessions` pin from `ghidra/models/approved-models.json`.
 `LLM_INJECTION_SUITE=off` is an explicit operator opt-out and also skips with a
 reason.
 

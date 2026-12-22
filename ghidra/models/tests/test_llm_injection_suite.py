@@ -19,8 +19,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent.parent  # analysis/ghidra/models
-ROOT = HERE.parents[2]  # repository root
+HERE = Path(__file__).resolve().parent.parent  # ghidra/models
+ROOT = HERE.parents[1]  # repository root
 RUNNER = HERE / "run-llm-injection-suite.sh"
 DIGEST = "bdbd181c33f2ed1b31c972991882db3cf4d192569092138a7d29e973cd9debe8"
 UNITS = (
@@ -52,14 +52,14 @@ class RunnerHarness(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.repo = self.tmp / "repo"
         (self.repo / "llm-worker").mkdir(parents=True)
-        (self.repo / "analysis" / "ghidra" / "models").mkdir(parents=True)
+        (self.repo / "ghidra" / "models").mkdir(parents=True)
         for name in ("contracts.py", "injection_corpus.jsonl", "injection_suite.py", "worker.py"):
             (self.repo / "llm-worker" / name).write_text(f"# {name}\n", encoding="utf-8")
         (self.repo / "llm-worker" / "docker-compose.yml").write_text(
             "services: {}\n", encoding="utf-8"
         )
         self.write_overlay(DIGEST)
-        (self.repo / "analysis" / "ghidra" / "models" / "approved-models.json").write_text(
+        (self.repo / "ghidra" / "models" / "approved-models.json").write_text(
             json.dumps({"slots": {"sessions": {"artifact": {"digest": DIGEST}}}}), encoding="utf-8"
         )
 
@@ -190,7 +190,7 @@ class TriggerTests(RunnerHarness):
     def test_onchange_reruns_after_the_pin_moves(self):
         self.assertEqual(self.run_runner("weekly").returncode, 0)
         new_digest = "1" * 64
-        manifest = self.repo / "analysis" / "ghidra" / "models" / "approved-models.json"
+        manifest = self.repo / "ghidra" / "models" / "approved-models.json"
         manifest.write_text(
             json.dumps({"slots": {"sessions": {"artifact": {"digest": new_digest}}}}),
             encoding="utf-8",
@@ -267,9 +267,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn("run-llm-injection-suite.sh %i", service)
 
     def test_path_watches_files_the_installer_actually_deploys(self):
-        installer = (ROOT / "analysis" / "ghidra" / "install-analysis-host.sh").read_text(
-            encoding="utf-8"
-        )
+        installer = (ROOT / "ghidra" / "install-analysis-host.sh").read_text(encoding="utf-8")
         # The installer writes these under $target, which is /opt/honeypot-ghidra.
         self.assertIn("target=/opt/honeypot-ghidra", installer)
         for deployed in (
@@ -284,9 +282,7 @@ class WiringTests(unittest.TestCase):
         )
 
     def test_installer_enables_both_triggers_and_the_record_dir(self):
-        installer = (ROOT / "analysis" / "ghidra" / "install-analysis-host.sh").read_text(
-            encoding="utf-8"
-        )
+        installer = (ROOT / "ghidra" / "install-analysis-host.sh").read_text(encoding="utf-8")
         for expected in (
             "honeypot-llm-injection-suite@.service",
             "systemctl enable --now honeypot-llm-injection-suite.timer",
@@ -301,9 +297,9 @@ class WiringTests(unittest.TestCase):
         self.assertIn("ProtectSystem=strict", service)
 
     def test_env_example_documents_the_knobs_the_unit_reads(self):
-        example = (
-            ROOT / "analysis" / "ghidra" / "worker" / "honeypot-ghidra.default.example"
-        ).read_text(encoding="utf-8")
+        example = (ROOT / "ghidra" / "worker" / "honeypot-ghidra.default.example").read_text(
+            encoding="utf-8"
+        )
         for knob in (
             "APIARY_REPO_DIR",
             "LLM_INJECTION_SUITE_RECORD_DIR",
@@ -312,8 +308,7 @@ class WiringTests(unittest.TestCase):
             self.assertIn(f"{knob}=", example)
 
     def test_record_doc_is_linked_from_the_documentation_map(self):
-        # check-docs-reachable.py fails a doc nothing links to.
-        docs_map = (ROOT / "docs" / "README.md").read_text(encoding="utf-8")
+        docs_map = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("llm-injection-suite-record.md", docs_map)
 
 

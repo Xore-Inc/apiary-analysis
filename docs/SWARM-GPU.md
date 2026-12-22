@@ -1,6 +1,6 @@
 # Swarm GPU: the homeserver GPU as a generic resource (phase 7)
 
-[← back to README](../README.md) · [Swarm network](SWARM-NETWORK.md) · [ops/swarm runbook](../ops/swarm/README.md) · [GPU passthrough](gpu-docker-passthrough.md)
+[← back to README](https://github.com/Xore-Inc/APIARY/blob/main/README.md) · [Swarm network](https://github.com/Xore-Inc/APIARY/blob/main/docs/SWARM-NETWORK.md) · [ops/swarm runbook](https://github.com/Xore-Inc/APIARY/blob/main/ops/swarm/README.md) · [GPU passthrough](https://github.com/Xore-Inc/APIARY/blob/main/docs/gpu-docker-passthrough.md)
 
 Design for [#3594](https://github.com/Xore-Inc/APIARY/issues/3594) (epic
 [#3587](https://github.com/Xore-Inc/APIARY/issues/3587), decision 4: "swarm
@@ -8,7 +8,7 @@ with generic resources, NVIDIA on the homeserver, GPU services pinned by
 constraint and reservation").
 
 **Status (2026-11-17): steps 1-4 are done on the homeserver.** Step 1 went in with maintenance window W1 (2026-11-16), steps 2 and 3
-in W4. The `llm` stack ([`swarm/stacks/llm`](../swarm/stacks/llm/README.md))
+in W4. The `llm` stack ([`stacks/llm`](../stacks/llm/README.md))
 is **paused at 0 replicas** while the model benchmark
 ([#3706](https://github.com/Xore-Inc/APIARY/issues/3706)) owns the GPU, and
 resumes when the benchmark ends.
@@ -30,8 +30,8 @@ GPU consumers, all Compose, all reserving the card by UUID through
 
 | Compose file | Service | Swarm blockers besides the GPU |
 |---|---|---|
-| `analysis/ghidra/docker-compose.ghidra.gpu.yml` | `ollama` | consumers on the bridge `honeypot-llm` and the overlay `galah-broker_back` |
-| `arcane/home/rex86-eval/compose.yml` | `rex86-eval` | `shm_size: 16gb`; a run-to-completion job |
+| `ghidra/docker-compose.ghidra.gpu.yml` | `ollama` | consumers on the bridge `honeypot-llm` and the overlay `galah-broker_back` |
+| `rex86-eval/compose.yml` | `rex86-eval` | `shm_size: 16gb`; a run-to-completion job |
 | `docker-compose.arcane.gpu.yml` | `arcane` | the control plane (GPU panel only); never a stack |
 
 ## Mechanism
@@ -135,7 +135,7 @@ Swarm counts generic resources only for swarm tasks. A Compose container
 holding the card through a device request is invisible to the scheduler, so a
 swarm GPU task can start next to it and both share VRAM. That is today's
 behaviour between Compose services too (see [gpu-docker-passthrough.md
-§8](gpu-docker-passthrough.md#8-sharing-one-gpu-across-multiple-containers)).
+§8](https://github.com/Xore-Inc/APIARY/blob/main/docs/gpu-docker-passthrough.md#8-sharing-one-gpu-across-multiple-containers)).
 The rule stays: **one owner of the GPU at a time**, arbitrated by the GPU job
 queue and the operator, not by the scheduler. Move a GPU service to swarm
 only together with every other always-on GPU holder, or the reservation
@@ -188,7 +188,7 @@ restarts dockerd on the homeserver.
    `docker run --rm ollama/ollama:<pin> nvidia-smi` without `--gpus` must
    **fail** to see it (the `accept-...=false` guard).
    *Rollback:* restore both backups and restart dockerd.
-2. **Proof stack** `gpu-canary` ([`ops/swarm/gpu-canary.stack.yml`](../ops/swarm/gpu-canary.stack.yml),
+2. **Proof stack** `gpu-canary` ([`ops/swarm/gpu-canary.stack.yml`](https://github.com/Xore-Inc/APIARY/blob/main/ops/swarm/gpu-canary.stack.yml),
    deployed by hand with `docker stack deploy`, never a GitOps stack):
    `nvidia/cuda` base digest, `nvidia-smi -L` as the healthcheck, one
    replica, `NVIDIA-GPU: 1`. Expect the task on the homeserver with

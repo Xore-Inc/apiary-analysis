@@ -10,7 +10,7 @@ auto-renaming, protocol detection, and YARA rule generation.
 > GUI is very likely a different install (and a different, probably newer,
 > Ghidra version) than the Ghidra **11.3.2** this repo's own automated
 > pipeline runs — pinned as `GHIDRA_VERSION` in
-> [`analysis/ghidra/service/Dockerfile`](../../../../analysis/ghidra/service/Dockerfile)
+> [`ghidra/service/Dockerfile`](../../../ghidra/service/Dockerfile)
 > and wrapped by this repo's own `service/server.py` since #245 replaced the
 > third-party `biniamfd/ghidra-headless-rest` image (the Ghidra version
 > itself is unchanged by that swap) — see "Ghidra version compatibility"
@@ -97,7 +97,7 @@ every time, and only exists for whichever Ghidra versions upstream chose
 to publish a prebuilt asset for (`12.0`/`12.1` for `2.2.0`, checked above).
 
 ```bash
-cd docs/analysis/ghidra/ghidrassist
+cd docs/ghidra/ghidrassist
 
 # Adjust to the release and asset matching your installed Ghidra version.
 GHIDRASSIST_VERSION=2.2.0

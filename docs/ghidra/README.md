@@ -85,7 +85,7 @@ writes a `{sha256}.request` marker into one directory and reads
 `{sha256}_ghidra.json` out of another — the same spool pattern the KVM
 sandbox already uses. Every container port is reachable on `127.0.0.1` only
 (since #4974 through the host guard's loopback list, see
-[`swarm/stacks/ghidra`](../../../swarm/stacks/ghidra/README.md)):
+[`stacks/ghidra`](../../stacks/ghidra/README.md)):
 between them they hold captured malware and every string, fuzzy hash and
 structural fact extracted from it.
 
@@ -160,8 +160,8 @@ fails the analysis (see [Reading the result](#reading-the-result)).
 
 ## The statictools sidecar contract
 
-`analysis/ghidra/statictools/` is the worker's only path to ssdeep/tlsh/lief/
-capa/floss — see [`server.py`](../../../analysis/ghidra/statictools/server.py)'s own module docstring
+`ghidra/statictools/` is the worker's only path to ssdeep/tlsh/lief/
+capa/floss — see [`server.py`](../../ghidra/statictools/server.py)'s own module docstring
 for why they're a sidecar and not a host `pip install`. One caller (the
 worker), so raw bytes in, JSON out — no multipart:
 
@@ -184,11 +184,11 @@ proceeds.
 
 ```bash
 git clone https://github.com/Xore/APIARY.git
-sudo APIARY/analysis/ghidra/install-analysis-host.sh
+sudo APIARY/ghidra/install-analysis-host.sh
 ```
 
 Since #4974 the containers are the swarm stack `ghidra`
-([`swarm/stacks/ghidra`](../../../swarm/stacks/ghidra/README.md)): ghidra,
+([`stacks/ghidra`](../../stacks/ghidra/README.md)): ghidra,
 statictools, revdeck and the Ollama relay on `127.0.0.1:11434`, images from
 GHCR by digest, deployed by Arcane (`ops/swarm/stackctl.py deploy ghidra` from
 the admin workstation). The script no longer builds or starts containers. It
@@ -196,8 +196,8 @@ checks that the stack answers on its four loopback ports and that the triage
 model is in the `llm` stack's Ollama, then installs the worker half:
 
 ```bash
-analysis/ghidra/install-analysis-host.sh --containers-only   # only the stack check, no root needed
-sudo analysis/ghidra/install-analysis-host.sh                # stack check + worker half
+ghidra/install-analysis-host.sh --containers-only   # only the stack check, no root needed
+sudo ghidra/install-analysis-host.sh                # stack check + worker half
 ```
 
 | Flag | Effect |
@@ -280,8 +280,8 @@ root, and is never an analysis source by itself.
 Auto-detected from `docker info` and opted into with a compose overlay:
 
 ```bash
-docker compose -f analysis/ghidra/docker-compose.ghidra.yml \
-  -f analysis/ghidra/docker-compose.ghidra.gpu.yml up -d ollama
+docker compose -f ghidra/docker-compose.ghidra.yml \
+  -f ghidra/docker-compose.ghidra.gpu.yml up -d ollama
 ```
 
 The overlay is separate because a device reservation the host cannot satisfy is
@@ -305,16 +305,16 @@ onto them. Without both, the dashboard hides the Ghidra queue entirely.
 ## Configuration
 
 Everything lives in `/etc/default/honeypot-ghidra`, installed from
-[`worker/honeypot-ghidra.default.example`](../../../analysis/ghidra/worker/honeypot-ghidra.default.example),
+[`worker/honeypot-ghidra.default.example`](../../ghidra/worker/honeypot-ghidra.default.example),
 which documents each setting inline. The ones worth knowing:
 
 | Variable | Default | Notes |
 |---|---|---|
 | `GHIDRA_API_BASE` | `http://127.0.0.1:9090` | The headless REST service |
-| `GHIDRA_SERVICE_TOKEN_FILE` | `/etc/apiary/ghidra-service-token` | The worker's token for that service, see [Service tokens](../../../swarm/stacks/ghidra/README.md#service-tokens). Missing or refused: the queue stays intact |
+| `GHIDRA_SERVICE_TOKEN_FILE` | `/etc/apiary/ghidra-service-token` | The worker's token for that service, see [Service tokens](../../stacks/ghidra/README.md#service-tokens). Missing or refused: the queue stays intact |
 | `GHIDRA_ANALYSIS_TIMEOUT` | `4200` | Per binary. Deliberately longer than the container's own `ANALYSIS_TIMEOUT` |
 | `GHIDRA_TRIAGE_API_BASE` | `http://127.0.0.1:11434/v1` | Empty switches triage off |
-| `GHIDRA_TRIAGE_MODEL` | `qwen3:14b` | Recorded in every result. `qwen3:14b` for all three slots (ghidra/sessions/revdeck) since the #568 re-evaluation — see the [model evaluation](../../local-llm-model-evaluation.md) |
+| `GHIDRA_TRIAGE_MODEL` | `qwen3:14b` | Recorded in every result. `qwen3:14b` for all three slots (ghidra/sessions/revdeck) since the #568 re-evaluation — see the [model evaluation](../local-llm-model-evaluation.md) |
 | `GHIDRA_TRIAGE_TIMEOUT` | `300` | Per workflow call; two calls run per sample |
 | `GHIDRA_TRIAGE_MAX_STRINGS` / `_IMPORTS` / `_FUNCTIONS` | `200` / `150` / `100` | How much of the binary the model is shown. Around 8000 tokens together — see [the context window](AI_TRIAGE.md#the-context-window-is-part-of-the-configuration) before raising them |
 | `STATICTOOLS_API_BASE` | `http://127.0.0.1:9091` | ssdeep/tlsh/lief/capa/floss sidecar, see [its contract above](#the-statictools-sidecar-contract). Empty switches it off |
@@ -333,16 +333,16 @@ Alerting is configured on the **dashboard** side, not here:
 `GHIDRA_ALERT_ON_CRYPTO` (default `false`).
 
 Rather than hand-editing `/etc/default/honeypot-ghidra` from the table above,
-[`full_capabilities.py`](../../../analysis/ghidra/full_capabilities.py) (#800)
+[`full_capabilities.py`](../../ghidra/full_capabilities.py) (#800)
 inventories every env var this pipeline actually reads straight from source,
 reports which optional features are currently on/off, and can apply a
 preset:
 
 ```bash
-analysis/ghidra/full_capabilities.py                     # show current state
-analysis/ghidra/full_capabilities.py --preset all-on      # turn on every optional feature
-analysis/ghidra/full_capabilities.py --preset minimal     # turn every optional feature off
-analysis/ghidra/full_capabilities.py --set REVDECK_API_BASE=http://127.0.0.1:19500
+ghidra/full_capabilities.py                     # show current state
+ghidra/full_capabilities.py --preset all-on      # turn on every optional feature
+ghidra/full_capabilities.py --preset minimal     # turn every optional feature off
+ghidra/full_capabilities.py --set REVDECK_API_BASE=http://127.0.0.1:19500
 ```
 
 Restart `honeypot-ghidra-worker.service` after any change for it to take effect.
@@ -440,7 +440,7 @@ journalctl -u honeypot-ghidra-worker.service -f
 
 ```bash
 # Swap the model
-analysis/ghidra/install-analysis-host.sh --containers-only --model qwen3:14b
+ghidra/install-analysis-host.sh --containers-only --model qwen3:14b
 ```
 
 Then set `GHIDRA_TRIAGE_MODEL` to match and
@@ -511,7 +511,7 @@ upstream.
 ## Tests
 
 ```bash
-python3 analysis/ghidra/worker/tests/test_ghidra_worker.py
+python3 ghidra/worker/tests/test_ghidra_worker.py
 ```
 
 Stdlib only, both sides stubbed, runs in seconds, and runs in CI on every

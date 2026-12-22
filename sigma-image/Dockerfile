@@ -1,6 +1,6 @@
 # Sigma converter / runner image (#4339): pySigma with the Elasticsearch
 # backend, pinned by hash. Built on the homeserver by
-# scripts/install-upstream-feeds.sh; runs with --network none for conversion
+# feeds/install-upstream-feeds.sh; runs with --network none for conversion
 # and on apiary-es-clients for the scheduled run. No rule content or network
 # access is baked in: rules come from /var/lib/apiary/rules at run time.
 FROM ghcr.io/xore-inc/base-debian:trixie-slim@sha256:8ba306b76bfefd1e0e07206e0bddc97c517813078e9b1420585687d07d5d85bf

@@ -32,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def load_gpu_queue():
-    """The canonical analysis/gpu-queue/gpu_queue.py (stdlib only)."""
+    """The canonical gpu-queue/gpu_queue.py (stdlib only)."""
     path = Path(
         os.environ.get("LLMBENCH_GPU_QUEUE", HERE.parent.parent / "gpu-queue" / "gpu_queue.py")
     )

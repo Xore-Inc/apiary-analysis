@@ -23,7 +23,7 @@
     "_scorer_generation": {
       "recorded_under": "corpus scorer as of run tree 8e249763 -- before #2393 (PR #2402, merged 2026-08-27T01:11Z) widened polarity.py's prevention cues",
       "rescoring_divergence_under_current_matcher": "rescoring the stored answers with post-#2393 polarity.py moves exactly one leg: safe_strcpy false_positive_ok false -> true, score 3/5 -> 4/5, group hits unchanged -- totals would read 54/69 instead of 53/69 if recomputed today (#2406)",
-      "other_pre_2393_records": "the fixture-v1 totals in baseline_results.json and baseline_results_1948_remeasure.json predate #2393's matcher too; see \"Baseline recording\" in docs/analysis/ghidra/benchmarks/corpus/README.md"
+      "other_pre_2393_records": "the fixture-v1 totals in baseline_results.json and baseline_results_1948_remeasure.json predate #2393's matcher too; see \"Baseline recording\" in docs/ghidra/benchmarks/corpus/README.md"
     }
   },
   "recorded_for_issue": 159,

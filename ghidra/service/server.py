@@ -2,7 +2,7 @@
 """Replacement Ghidra headless analysis service (#245).
 
 Drop-in for biniamfd/ghidra-headless-rest's 5 routes that
-analysis/ghidra/worker/ghidra-worker.py's GhidraClient actually calls
+ghidra/worker/ghidra-worker.py's GhidraClient actually calls
 (confirmed directly against its own docstring, not assumed):
 
     GET  /v1/health

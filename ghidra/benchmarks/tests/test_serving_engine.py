@@ -30,7 +30,7 @@ No llama.cpp, no GPU, no network and no containers: `Remote`, the container
 launch and `urlopen` are all stubbed, and the assertions read the argv, the
 bodies and the stored records.
 
-Run: pytest analysis/ghidra/benchmarks/tests/test_serving_engine.py -q
+Run: pytest ghidra/benchmarks/tests/test_serving_engine.py -q
 """
 
 import argparse
@@ -2969,7 +2969,7 @@ class BaseUrlDefaultTest(unittest.TestCase):
 
         `ssh -L 11435:127.0.0.1:11434 homeserver` is the forward every other
         invocation of this harness already uses
-        (docs/analysis/ghidra/benchmarks/README.md:166, CLOSE2_SUMMARY.md:4,
+        (docs/ghidra/benchmarks/README.md:166, CLOSE2_SUMMARY.md:4,
         .issue-rosterslots.md:107). The old default pointed at the local
         11434, which is a different server entirely -- that is Bug 2.
         """
@@ -2980,21 +2980,21 @@ class BaseUrlDefaultTest(unittest.TestCase):
         self.assertIn("DEFAULT_OLLAMA_BASE_URL", source)
         self.assertNotIn('default="http://127.0.0.1:11434"', source)
 
-    def test_the_default_port_is_a_forward_of_the_port_the_compose_publishes(self):
-        """11435 is a forward to the compose file's 11434, not a second service.
+    def test_the_default_port_is_a_forward_of_the_port_the_stack_publishes(self):
+        """11435 is a forward to the ghidra stack's 11434, not a second service.
 
-        analysis/ghidra/docker-compose.ghidra.yml:81 publishes ollama on
-        127.0.0.1:11434 on the analysis host; docs/gpu-llm-analysis-worker.md:549
-        names the container `ghidra-ollama-1`. So the harness's 11435 and the
-        compose's 11434 are the same server behind an `ssh -L`, which is what
-        makes the default correct rather than a different port someone liked.
+        The stack's `ollama-loopback` relay publishes 11434 on the analysis
+        host, and the harness's 11435 is the same server behind an `ssh -L`,
+        which is what makes the default correct rather than a different port
+        someone liked.
 
-        Read from the compose file rather than restated, so an edit to the
+        Read from the stack file rather than restated, so an edit to the
         published port fails here instead of silently invalidating the comment
         above the constant.
         """
-        compose = (BENCHMARKS_DIR.parent / "docker-compose.ghidra.yml").read_text()
-        published = re.search(r"'127\.0\.0\.1:(\d+):11434'", compose).group(1)
+        stack = (BENCHMARKS_DIR.parents[1] / "stacks/ghidra/stack.yml").read_text()
+        relay = stack.split("\n  ollama-loopback:", 1)[1]
+        published = re.search(r"published: (\d+)", relay).group(1)
         self.assertEqual(published, "11434")
         forward = evaluate_models.DEFAULT_OLLAMA_BASE_URL.rsplit(":", 1)[-1]
         self.assertEqual(int(forward), int(published) + 1)

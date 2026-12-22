@@ -4,9 +4,9 @@ YARA gate writes to must be in its ReadWritePaths, and the installer must create
 import pathlib
 import re
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-UNIT = (ROOT / "analysis/ghidra/worker/honeypot-gpu-queue-drain.service").read_text()
-INSTALLER = (ROOT / "analysis/ghidra/install-analysis-host.sh").read_text()
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+UNIT = (ROOT / "ghidra/worker/honeypot-gpu-queue-drain.service").read_text()
+INSTALLER = (ROOT / "ghidra/install-analysis-host.sh").read_text()
 
 
 def test_drain_unit_can_write_custom_yara():

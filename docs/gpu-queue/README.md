@@ -25,7 +25,7 @@ client, no third-party dependency) so this exact file can be vendored
 as-is into any worker's environment, containerized or not. It is
 *vendored*, not imported across process/container boundaries:
 
-- `analysis/ghidra/worker/gpu_queue.py` — installed alongside
+- `ghidra/worker/gpu_queue.py` — installed alongside
   `ghidra-worker.py` by `install-analysis-host.sh`.
 - `llm-worker/gpu_queue.py` — copied into the container image at build
   time (llm-worker doesn't call into this yet; ghidra-worker.py's AI
@@ -51,7 +51,7 @@ Elasticsearch access. Containerized callers use `urllib` directly.
 
 ## What's wired up
 
-**Ghidra automated triage** (`analysis/ghidra/worker/ghidra-worker.py`):
+**Ghidra automated triage** (`ghidra/worker/ghidra-worker.py`):
 before calling Ollama for AI triage, checks `gpu_queue.has_headroom()`
 against `GHIDRA_TRIAGE_ESTIMATED_VRAM_MIB` (default 14500, measured live
 for the approved `qwen3:14b` at the ghidra slot's context — see
@@ -121,7 +121,7 @@ is the run's document as the backend read it, with the guest's pre-run state,
 the hypervisor log and the API-call trace left out and long lists cut, so the
 drainer reads nothing else. A job already queued or running is reused; a
 finished one is replaced (regenerate). The drainer runs
-`analysis/ghidra/worker/report_llm.py` on the local Ollama (same
+`ghidra/worker/report_llm.py` on the local Ollama (same
 `endpoint_is_local()` rule, same lease yield and headroom/unload path as every
 other job), cuts the evidence to each model's context, and writes the answer to
 the queue document's `result`, which `GET /api/v1/run-reports/{kind}/{id}/llm`
@@ -148,7 +148,7 @@ is offered only if it fires on its own run's events and on none of the baseline 
 (`gate` on each rule has the counts; the result's `gate` says whether the check ran).
 CAPE runs have no such events and are offered ungated, and so is a run whose document
 cannot be read; the result says so in `gate.note`. The matcher is
-`scripts/sigma_feeds.py`'s `rule_fires`, bind-mounted read-only into the linter
+`feeds/sigma_feeds.py`'s `rule_fires`, bind-mounted read-only into the linter
 container. Staleness bounds: summary
 `GPU_QUEUE_REPORT_SUMMARY_TIMEOUT` (900 s) + 600, Sigma twice
 (`GPU_QUEUE_REPORT_SIGMA_TIMEOUT` 600 s + the linter's 120 s) + 600. Like
@@ -183,7 +183,7 @@ starting a queued one), just a no-op.
   already-computed Ghidra results), out of scope.
 - **Concurrent-model-loading awareness**: the queue only checks free VRAM
   right now, not whether `OLLAMA_MAX_LOADED_MODELS` would actually let two
-  jobs' models coexist. `analysis/ghidra/benchmarks/probe-gpu-capabilities.py
+  jobs' models coexist. `ghidra/benchmarks/probe-gpu-capabilities.py
   --concurrent-load-models` exists to measure that manually; the queue
   doesn't consult it yet.
 

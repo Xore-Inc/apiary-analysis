@@ -32,7 +32,7 @@ No model, no GPU, no Ollama, no network: `urllib.request.urlopen` and
 `claims._post_json` are stubbed, and the assertions read the exact bytes that
 would have been sent and the exact report that would have been written.
 
-Run: python analysis/ghidra/benchmarks/tests/test_capped_downstream.py  (CI quality.yml)
+Run: python ghidra/benchmarks/tests/test_capped_downstream.py  (CI quality.yml)
 """
 
 import contextlib

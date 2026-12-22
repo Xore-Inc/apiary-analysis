@@ -16,7 +16,7 @@
 > epic #1974 rather than here.
 
 > **Status:** `ml-worker/` has its own Arcane-managed stack
-> ([`docker-compose.yml`](../ml-worker/docker-compose.yml), the only one the
+> ([`docker-compose.yml`](https://github.com/Xore-Inc/APIARY/blob/main/ml-worker/docker-compose.yml), the only one the
 > manifest deploys). Its inert GPU overlay was removed on 2026-11-17
 > (#3594), so the worker is CPU-only. It
 > without crashing (#62). `extract_features()`/`featurise_temporal()` read
@@ -731,12 +731,12 @@ network named `analysis-net` that never existed anywhere in this
 repository — [#61](https://github.com/Xore/APIARY/issues/61)) has
 been deleted, not patched. The real files:
 
-- [`ml-worker/docker-compose.yml`](../ml-worker/docker-compose.yml) — the
+- [`ml-worker/docker-compose.yml`](https://github.com/Xore-Inc/APIARY/blob/main/ml-worker/docker-compose.yml) — the
   CPU-safe base. Joins `honeynet` as an **external** network (the same
   pattern `arcane/home/honeypot-init/compose.yml` uses, `external: true`, since
   `docker-compose.yml` creates `honeynet` with a fixed, non-project-prefixed
   name precisely so a second stack can attach to it) — ml-worker has to read
-  Elasticsearch continuously, unlike `analysis/ghidra/`'s stack, which is
+  Elasticsearch continuously, unlike `ghidra/`'s stack, which is
   deliberately loopback-only with no honeynet access because it only ever
   receives samples over a file spool.
 - No GPU overlay: the inert one (device reservation only) was removed on
@@ -945,4 +945,4 @@ open, blocked on live data from [#167](https://github.com/Xore/APIARY/issues/167
 - Fusion model (IsoForest + deep learning): [arXiv 2024](https://arxiv.org/pdf/2407.05639.pdf) [web:275]
 - HBOS in log anomaly detection: [Comparative study 2025](https://www.scitepress.org/Papers/2025/133670/133670.pdf) [web:291]
 - Isolation Forest for web traffic: [MDPI Informatics 2024](https://www.mdpi.com/2227-9709/11/4/83) [web:290]
-- See also: [`docs/kvm-network-traffic-analysis.md`](kvm-network-traffic-analysis.md)
+- See also: [`docs/kvm-network-traffic-analysis.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/kvm-network-traffic-analysis.md)

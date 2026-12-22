@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression test for #2053: analysis/ghidra/benchmarks/ghidra_cache.py wrote
+"""Regression test for #2053: ghidra/benchmarks/ghidra_cache.py wrote
 cache entries and the index non-atomically via Path.write_text(), which
 truncates the target before the new bytes land. A process killed mid-write
 (Ctrl-C during a multi-hour --all run, OOM, disk-full) left a truncated
@@ -41,8 +41,8 @@ import sys
 
 import pytest
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-MODULE_PATH = REPO_ROOT / "analysis" / "ghidra" / "benchmarks" / "ghidra_cache.py"
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+MODULE_PATH = REPO_ROOT / "ghidra" / "benchmarks" / "ghidra_cache.py"
 
 
 def _load_module():

@@ -6,8 +6,8 @@ import os
 import pathlib
 import types
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCANNER = ROOT / "arcane/home/honeypot-payload-analysis/analysis/yara/scanner.py"
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCANNER = ROOT / "payload-analysis/yara/scanner.py"
 MD5 = "d41d8cd98f00b204e9800998ecf8427e"
 SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 OTHER_MD5 = "0cc175b9c0f1b6a831c399e269772661"

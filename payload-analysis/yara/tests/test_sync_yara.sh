@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for sync-yara.sh and scripts/check-yara-corpus.sh.
+# Tests for sync-yara.sh and payload-analysis/yara/check-corpus.sh.
 #
 # Runs against a throwaway git repository standing in for upstream and a copy
 # of this tree, so nothing here touches the real corpus. Needs a real yara(1):
 # the whole point of the sync is that a corpus is compiled before it is
 # adopted, and a stubbed compiler would test the stub.
 #
-# Usage: analysis/yara/tests/test_sync_yara.sh
+# Usage: payload-analysis/yara/tests/test_sync_yara.sh
 set -euo pipefail
 
 if ! command -v yara >/dev/null 2>&1 && ! command -v yarac >/dev/null 2>&1; then
@@ -14,12 +14,12 @@ if ! command -v yara >/dev/null 2>&1 && ! command -v yarac >/dev/null 2>&1; then
   exit 0
 fi
 
-# #1502: analysis/yara/ moved under arcane/home/honeypot-payload-analysis/,
+# #1502: payload-analysis/yara/ moved under arcane/home/honeypot-payload-analysis/,
 # but scripts/ (repo-shared, not per-stack) did not -- the two source files
 # below no longer share a common ancestor at the same relative depth, so
 # this needs two roots instead of one.
 yara_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../../.." && pwd)"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -35,10 +35,10 @@ compile() {
 
 # ── A tree to sync into ──────────────────────────────────────────────────────
 root="$tmp/root"
-mkdir -p "$root/analysis/yara/rules" "$root/scripts"
-cp "$yara_dir/sync-yara.sh" "$root/analysis/yara/"
-cp "$repo_root/scripts/check-yara-corpus.sh" "$root/scripts/"
-cat >"$root/analysis/yara/rules/honeypot.yar" <<'EOF'
+mkdir -p "$root/payload-analysis/yara/rules" "$root/payload-analysis/yara"
+cp "$yara_dir/sync-yara.sh" "$root/payload-analysis/yara/"
+cp "$repo_root/payload-analysis/yara/check-corpus.sh" "$root/payload-analysis/yara/"
+cat >"$root/payload-analysis/yara/rules/honeypot.yar" <<'EOF'
 rule HP_Local_Marker {
   condition: uint16(0) == 0x5a4d
 }
@@ -70,8 +70,9 @@ git -C "$up" -c user.email=t@example.invalid -c user.name=test add -A
 git -C "$up" -c user.email=t@example.invalid -c user.name=test commit -qm corpus
 upstream_commit="$(git -C "$up" rev-parse HEAD)"
 
-run_sync() { (cd "$root" && YARA_UPSTREAM_REPO="$up" "$root/analysis/yara/sync-yara.sh" "$@"); }
-run_check() { (cd "$root" && "$root/scripts/check-yara-corpus.sh" "$root/analysis/yara/rules"); }
+# shellcheck disable=SC2120 # called without arguments on purpose
+run_sync() { (cd "$root" && YARA_UPSTREAM_REPO="$up" "$root/payload-analysis/yara/sync-yara.sh" "$@"); }
+run_check() { (cd "$root" && "$root/payload-analysis/yara/check-corpus.sh" "$root/payload-analysis/yara/rules"); }
 
 # ── check passes when nothing is vendored ────────────────────────────────────
 run_check >/dev/null || fail "check should skip cleanly with no corpus vendored"
@@ -79,7 +80,7 @@ pass "check skips when no corpus is vendored"
 
 # ── sync ─────────────────────────────────────────────────────────────────────
 out="$(run_sync 2>&1)" || fail "sync exited non-zero:\n$out"
-rules="$root/analysis/yara/rules"
+rules="$root/payload-analysis/yara/rules"
 
 [ -f "$rules/upstream/good.yar" ] || fail "a compiling upstream rule was not adopted"
 pass "compiling upstream rules are adopted"
@@ -152,7 +153,7 @@ cp "$up/yara-rules/broken.yar" "$bad/yara-rules/"
 git -C "$bad" init -q -b main
 git -C "$bad" -c user.email=t@example.invalid -c user.name=test add -A
 git -C "$bad" -c user.email=t@example.invalid -c user.name=test commit -qm broken
-(cd "$root" && YARA_UPSTREAM_REPO="$bad" "$root/analysis/yara/sync-yara.sh" >/dev/null 2>&1) &&
+(cd "$root" && YARA_UPSTREAM_REPO="$bad" "$root/payload-analysis/yara/sync-yara.sh" >/dev/null 2>&1) &&
   fail "a wholly broken upstream was adopted"
 [ "$(sha256sum "$rules/upstream/good.yar" | cut -d' ' -f1)" = "$before" ] ||
   fail "a failed sync damaged the existing corpus"

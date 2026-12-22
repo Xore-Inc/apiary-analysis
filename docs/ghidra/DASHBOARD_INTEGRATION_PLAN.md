@@ -29,8 +29,8 @@
 > Re-check after any image change:
 >
 > ```bash
-> docker compose -f analysis/ghidra/docker-compose.ghidra.yml up -d ghidra
-> python3 analysis/ghidra/worker/ghidra-worker.py --selftest
+> docker compose -f ghidra/docker-compose.ghidra.yml up -d ghidra
+> python3 ghidra/worker/ghidra-worker.py --selftest
 > ```
 >
 > **`ai_triage` is populated** (2026-07-31, #103). The worker runs the
@@ -120,7 +120,7 @@ infrastructure) doesn't change, it just gets a second spool.
 
 ```mermaid
 flowchart TD
-    Root["APIARY/"] --> AG["analysis/ghidra/"]
+    Root["APIARY/"] --> AG["ghidra/"]
     Root --> DB["dashboard/"]
 
     AG --> IP["IMPLEMENTATION_PLAN.md<br/>Ghidra/Rev·Deck/GhidrAssist analysis pipeline"]
@@ -144,7 +144,7 @@ Templates are files under `dashboard/ui/`, not `{{define}}` blocks in
 
 ## Phase 1 — Host-side Ghidra worker (spool consumer) ✅ Built
 
-Implemented as [`worker/ghidra-worker.py`](../../../analysis/ghidra/worker/ghidra-worker.py) plus
+Implemented as [`worker/ghidra-worker.py`](../../ghidra/worker/ghidra-worker.py) plus
 `honeypot-ghidra-worker.{path,service}`, mirroring the sandbox workers: a
 non-blocking `flock` so overlapping path-unit triggers collapse into one
 drain, requests claimed (`.request.running`) before work starts so a crash
@@ -234,7 +234,7 @@ that:
 }
 ```
 
-`fuzzy_hashes` and `lief` (#85, #138) come from `analysis/ghidra/statictools/`,
+`fuzzy_hashes` and `lief` (#85, #138) come from `ghidra/statictools/`,
 a loopback-only sidecar next to `ghidra`/`ollama`. Both are `null` the same way
 `ai_triage` is: sidecar unreachable, or (for `lief` specifically) the sample's
 format was not recognised. `stripped`/`is_dll`/`compile_timestamp` on `lief`
@@ -545,7 +545,7 @@ volumes:
 
 The Phase 1 worker (host-side systemd unit, not a compose service) owns
 read-write access to both volumes and is the only thing that talks to
-`analysis/ghidra/docker-compose.ghidra.yml`'s REST container.
+`ghidra/docker-compose.ghidra.yml`'s REST container.
 
 ---
 

@@ -5,8 +5,8 @@ precedent for exactly this check).
 
 The checkpoint semantics this worker pioneered (#168/#188/#190) now live in
 the vendored module and are additionally asserted against the cross-language
-fixture stream in analysis/es-consume/fixtures/es-consume-parity.json by
-analysis/es-consume/tests/test_es_consume.py (Python half) and
+fixture stream in es-consume/fixtures/es-consume-parity.json by
+es-consume/tests/test_es_consume.py (Python half) and
 arcane/home/honeypot-attacker-identity-worker/attacker-identity-worker/
 esconsume_test.go (Go half). This file only guards the copy itself.
 
@@ -23,16 +23,16 @@ import es_consume  # noqa: E402
 
 
 def test_vendored_es_consume_matches_canonical():
-    canonical = (ROOT / "analysis/es-consume/es_consume.py").read_text()
+    canonical = (ROOT / "es-consume/es_consume.py").read_text()
     vendored = (ROOT / "ml-worker/es_consume.py").read_text()
     assert canonical == vendored, (
-        "ml-worker/es_consume.py drifted from analysis/es-consume/es_consume.py -- "
+        "ml-worker/es_consume.py drifted from es-consume/es_consume.py -- "
         "re-copy the canonical file, do not edit the vendored one"
     )
 
 
 def test_vendored_copy_is_registered():
     """A new consumer copies the module AND adds its path to
-    VENDORED_COPY_REGISTRY so analysis/es-consume/tests/test_es_consume.py
+    VENDORED_COPY_REGISTRY so es-consume/tests/test_es_consume.py
     keeps watching every copy in CI."""
     assert "ml-worker/es_consume.py" in es_consume.VENDORED_COPY_REGISTRY

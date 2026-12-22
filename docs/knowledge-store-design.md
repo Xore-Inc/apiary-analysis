@@ -12,7 +12,7 @@ shipped with the document itself.
 > run on the homeserver, and there is no `vault-worker` stack directory among
 > the deployed ones; Elasticsearch carries no `knowledge-vault*` index, so the
 > `knowledge-vault-state-v1` checkpoint cited for this worker in
-> [PIPELINES.md](PIPELINES.md) does not exist either (that row is planned, the
+> [PIPELINES.md](https://github.com/Xore-Inc/APIARY/blob/main/docs/PIPELINES.md) does not exist either (that row is planned, the
 > same way); and the live APIARY worker runs
 > `WORKER_LOOPS=alert-notifier,attacker-identity,agent-intrusion,correlator,dashboard-rollups,threat-intel,zeek-proxy-attribution`
 > — there is no vault loop in it.

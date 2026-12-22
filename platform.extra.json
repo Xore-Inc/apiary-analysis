@@ -1,0 +1,3 @@
+{
+  "loopback_only": ["tcp 9090", "tcp 9091", "tcp 11434", "tcp 11436", "tcp 19500"]
+}

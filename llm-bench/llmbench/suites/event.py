@@ -39,7 +39,7 @@ PRODUCTION_OPTIONS = {"temperature": 0, "seed": 66, "num_ctx": 8192, "num_predic
 
 def load_contracts():
     path = (
-        Path(os.environ.get("LLMBENCH_LLM_WORKER", HERE.parents[3] / "llm-worker")) / "contracts.py"
+        Path(os.environ.get("LLMBENCH_LLM_WORKER", HERE.parents[2] / "llm-worker")) / "contracts.py"
     )
     spec = importlib.util.spec_from_file_location("llm_worker_contracts", path)
     mod = importlib.util.module_from_spec(spec)

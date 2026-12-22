@@ -6,7 +6,7 @@
 
 > **Dated handoff — written 2026-09-06 (epic #3079); not a live brief.** The
 > toolchain, model roster and dispatch rules in §5 are as-written on that date.
-> What shipped since: the #3080 toolchain (`analysis/ghidra/training/`) and the
+> What shipped since: the #3080 toolchain (`ghidra/training/`) and the
 > corpus builders with their decontamination report. Unsloth (#3092) has **no
 > installer path** — it is the Arcane stack `unsloth`
 > (`arcane/manifests/home-production.json`), deployed by gitops-sync and a
@@ -81,8 +81,8 @@ interleave stages. Fix iterations hard cap 4, then escalate to Xore.
 
 - **grit** (mandatory, function-level locks, replaces bare worktrees).
   Orchestrator claims **before** dispatching:
-  `grit gc` → `grit symbols --file 'analysis/ghidra/benchmarks/corpus/*'` (or
-  `analysis/ghidra/training/*`; "No symbols found" for a directory that does not
+  `grit gc` → `grit symbols --file 'ghidra/benchmarks/corpus/*'` (or
+  `ghidra/training/*`; "No symbols found" for a directory that does not
   exist yet is normal — verify with `grit status`) → `grit plan -a issue-<N> -i "<intent>"`
   → `grit claim -a issue-<N>-coder -i "<intent>" <file>::<symbol> …`
   (`--with-deps`, `--queue`) → dispatch the coder with `.grit/worktrees/issue-<N>-coder/`

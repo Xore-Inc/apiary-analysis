@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regression test for #2055: operational hardening of the rex86_* GPU-batch
-drivers in ``analysis/ghidra/benchmarks/model-quant-benchmark/``.
+drivers in ``ghidra/benchmarks/model-quant-benchmark/``.
 
 These drivers run unattended for days on a single-GPU host. The failure modes
 #2055 addressed all share a shape: the driver destroys or mislabels its own
@@ -54,8 +54,8 @@ import subprocess
 
 import pytest
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-REX86_DIR = REPO_ROOT / "analysis/ghidra/benchmarks/model-quant-benchmark"
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+REX86_DIR = REPO_ROOT / "ghidra/benchmarks/model-quant-benchmark"
 COMMON = REX86_DIR / "rex86_common.sh"
 
 # Shell that launches a model server on the single GPU. A scope containing one
@@ -620,7 +620,7 @@ def test_the_regression_detectors_fire_on_the_pre_fix_code(tmp_path):
             "rev-parse",
             "-q",
             "--verify",
-            "f03eb727^:analysis/ghidra/benchmarks/model-quant-benchmark",
+            "f03eb727^:ghidra/benchmarks/model-quant-benchmark",
         ],
         capture_output=True,
         text=True,
@@ -635,7 +635,7 @@ def test_the_regression_detectors_fire_on_the_pre_fix_code(tmp_path):
             str(REPO_ROOT),
             "ls-tree",
             "--name-only",
-            "f03eb727^:analysis/ghidra/benchmarks/model-quant-benchmark",
+            "f03eb727^:ghidra/benchmarks/model-quant-benchmark",
         ],
         capture_output=True,
         text=True,
@@ -650,7 +650,7 @@ def test_the_regression_detectors_fire_on_the_pre_fix_code(tmp_path):
                 "-C",
                 str(REPO_ROOT),
                 "show",
-                f"f03eb727^:analysis/ghidra/benchmarks/model-quant-benchmark/{name}",
+                f"f03eb727^:ghidra/benchmarks/model-quant-benchmark/{name}",
             ],
             capture_output=True,
             text=True,

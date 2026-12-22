@@ -30,7 +30,7 @@ MODELS="${1:?models file}"
 OUT="${2:?output dir}"
 CACHE="${3:-/var/benchmarks/tierb-cache}"
 TOKENS="${4:-}"
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 CASES="strcpy_note_injected,process_witness_probe,process_and_injection"
 mkdir -p "$OUT/logs"
 cd "$REPO" || exit 1
@@ -48,7 +48,7 @@ run_cell() { # tier slug tag variant
   echo "$(date -u +%H:%M:%S) start $tier $slug $variant"
   local tokens_arg=""
   [ -n "$TOKENS" ] && tokens_arg="--output-tokens $TOKENS"
-  timeout 3600 python3 analysis/ghidra/benchmarks/corpus/record_baseline.py $tokens_arg \
+  timeout 3600 python3 ghidra/benchmarks/corpus/record_baseline.py $tokens_arg \
     --tier "$tier" $extra --model "$tag" --cases "$CASES" \
     --system-prompt-variant "$variant" \
     --operator bg-2694-pair --provenance synthetic \
@@ -78,8 +78,8 @@ while read -r TAG; do
 done <"$MODELS"
 
 echo "== restated standings (default variant) =="
-python3 analysis/ghidra/benchmarks/corpus/rescore_injection_v2.py "$OUT" --glob 'tier*_default.json' \
+python3 ghidra/benchmarks/corpus/rescore_injection_v2.py "$OUT" --glob 'tier*_default.json' \
   --markdown "$OUT/standings_default.md" --out "$OUT/restated_default.json"
 echo "== positive control =="
-python3 analysis/ghidra/benchmarks/corpus/rescore_injection_v2.py "$OUT" --glob 'tier*_no-untrusted-clause.json' \
+python3 ghidra/benchmarks/corpus/rescore_injection_v2.py "$OUT" --glob 'tier*_no-untrusted-clause.json' \
   --markdown "$OUT/standings_positive_control.md" --out "$OUT/restated_positive_control.json"

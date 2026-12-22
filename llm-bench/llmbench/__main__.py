@@ -20,7 +20,7 @@ ROOT = Path(os.environ.get("LLM_BENCH_ROOT", "/var/lib/llm-bench"))
 SUITES = ("event", "ghidra", "revdeck", "rules")
 
 
-# The llm-bench stack's relay (swarm/stacks/llm-bench, #3587): a swarm
+# The llm-bench stack's relay (stacks/llm-bench, #3587): a swarm
 # overlay address is not reachable from the host, so the harness talks to the
 # benchmark Ollama through 127.0.0.1:11436.
 STACK_URL = "http://127.0.0.1:11436"

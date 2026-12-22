@@ -322,7 +322,7 @@ class ReviewQueueFreshnessTest(unittest.TestCase):
 
     BENCH_DIR = Path(__file__).resolve().parents[1]
     QUEUE = (
-        BENCH_DIR.parents[2] / "docs" / "benchmarks" / "claim-pools" / "tier-a-v1-review-queue.json"
+        BENCH_DIR.parents[1] / "docs" / "benchmarks" / "claim-pools" / "tier-a-v1-review-queue.json"
     )
     RUBRIC = BENCH_DIR / "corpus" / "rev_cases_v2_rubric.json"
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Contract tests for es_consume.py -- the shared ES consume patterns
-(#1971). Plain stdlib script, same style as analysis/gpu-queue/test_gpu_queue.py:
+(#1971). Plain stdlib script, same style as gpu-queue/test_gpu_queue.py:
 no pytest, no elasticsearch, runs in seconds.
 
 Three layers are checked here:
@@ -24,7 +24,7 @@ Three layers are checked here:
      Elasticsearch on every poll; an exclusive `gt` here resurrects the
      #168 bug regardless of how correct the engine is.
 
-Usage: python3 analysis/es-consume/tests/test_es_consume.py
+Usage: python3 es-consume/tests/test_es_consume.py
 """
 
 import json
@@ -37,14 +37,14 @@ HERE = Path(__file__).resolve().parent
 # walk upward so the suite also works when invoked from another directory.
 ROOT = HERE
 for _ in range(6):
-    if (ROOT / "analysis/es-consume/es_consume.py").exists():
+    if (ROOT / "es-consume/es_consume.py").exists():
         break
     ROOT = ROOT.parent
 else:
-    print("cannot locate analysis/es-consume above", HERE)
+    print("cannot locate es-consume above", HERE)
     sys.exit(1)
 
-sys.path.insert(0, str(ROOT / "analysis/es-consume"))
+sys.path.insert(0, str(ROOT / "es-consume"))
 import es_consume  # noqa: E402
 
 fails = []
@@ -64,7 +64,7 @@ def hit(id_, timestamp):
 
 
 def test_vendored_copies_match_canonical():
-    canonical = (ROOT / "analysis/es-consume/es_consume.py").read_bytes()
+    canonical = (ROOT / "es-consume/es_consume.py").read_bytes()
     for rel in es_consume.VENDORED_COPY_REGISTRY:
         path = ROOT / rel
         if not path.exists():

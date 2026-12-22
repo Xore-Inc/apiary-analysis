@@ -98,7 +98,7 @@ class RegenerateTest(unittest.TestCase):
                 gen = artifact["_scorer_generation"]
                 self.assertEqual(
                     gen["regenerated_from"],
-                    f"analysis/ghidra/benchmarks/corpus/{name}",
+                    f"ghidra/benchmarks/corpus/{name}",
                 )
                 self.assertEqual(gen["regenerated_from_sha256"], self.before[name])
                 self.assertIn("#2393", gen["recorded_under"])

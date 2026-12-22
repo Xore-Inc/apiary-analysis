@@ -108,7 +108,7 @@ synthetic TEST-NET data only.
 
 ### Gate A — Runtime and hardware truth
 
-**Depends on:** Gate 0 in [`ROADMAP.md`](ROADMAP.md)
+**Depends on:** Gate 0 in [`ROADMAP.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/ROADMAP.md)
 
 1. Restore and verify the Elasticsearch ingestion path.
 2. Record source index names and representative field shapes using redacted

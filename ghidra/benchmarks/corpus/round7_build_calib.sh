@@ -72,7 +72,7 @@ S3_SRC="$CORPUS/s3-src"
 S3_DECOMP="$CORPUS/s3-decomp"
 if [ "$EXEC" = "1" ] && [ ! -f "$S3_SRC/s3_manifest.jsonl" ]; then
   mkdir -p "$S3_SRC"
-  (cd "$REPO/analysis/ghidra/training/corpus" && python3 generate_s3.py "$S3_SRC")
+  (cd "$REPO/ghidra/training/corpus" && python3 generate_s3.py "$S3_SRC")
   log "S3 sources generated: $(ls "$S3_SRC/src" | wc -l) programs"
 fi
 
@@ -90,7 +90,7 @@ if [ "$EXEC" != "1" ]; then
   exit 0
 fi
 
-REPO_CORPUS="$REPO/analysis/ghidra/training/corpus"
+REPO_CORPUS="$REPO/ghidra/training/corpus"
 CALIB_PY="$CALIB/.build_calib.py"
 cat >"$CALIB_PY" <<'PYEOF'
 import collections, hashlib, json, random, re, sys

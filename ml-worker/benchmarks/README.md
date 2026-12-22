@@ -2,7 +2,7 @@
 
 The acceptance bar for the anomaly detectors, added under
 [issue #1794](https://github.com/Xore/APIARY/issues/1794). Mirrors the shape of
-`analysis/ghidra/benchmarks/` deliberately rather than inventing a second
+`ghidra/benchmarks/` deliberately rather than inventing a second
 governance model. The decision record is
 [`docs/ml-worker-evaluation.md`](../../docs/ml-worker-evaluation.md).
 

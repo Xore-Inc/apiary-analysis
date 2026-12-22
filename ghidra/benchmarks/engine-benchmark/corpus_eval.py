@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Score a local-LLM inference engine against the 32-case x86_64 slice of
-analysis/ghidra/benchmarks/corpus/manifest.json -- the 8 original #144
+ghidra/benchmarks/corpus/manifest.json -- the 8 original #144
 REV_CASES x {gcc,clang}-x86_64 x {-O0,-O2}, stripped disassembly, no source
 comments. Plain completion prompts ("Q: ...\\nA:"), no chat template -- #160
 established the REx86 checkpoint this was written for is a base model with

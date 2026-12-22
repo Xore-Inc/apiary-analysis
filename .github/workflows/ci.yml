@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+  schedule:
+    - cron: "47 3 * * 1-6"
+    # Sunday: also rebuild every image without a cache, for security updates.
+    - cron: "47 3 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gates:
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-gates.yml@ea981727b4a14bc39d6234f03a90ab6699053694
+    permissions:
+      contents: read
+      pull-requests: read
+
+  main-green:
+    if: github.event_name == 'pull_request'
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-main-green.yml@ea981727b4a14bc39d6234f03a90ab6699053694
+    permissions:
+      actions: read
+      contents: read
+    with:
+      workflows: ci.yml
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - &venv
+        name: Python environment
+        run: |
+          uv venv -q -p 3.15 "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >>"$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >>"$GITHUB_ENV"
+      - name: Install what the tests import
+        run: |
+          uv pip install pytest pyyaml ty==1.5.0 \
+            "$(grep -om1 'lief==[0-9.]*' ghidra/statictools/Dockerfile)" \
+            -r llm-worker/requirements.txt -r auth-events-worker/requirements.txt -r vault-worker/requirements.txt
+      - name: Every test except ml-worker's
+        run: tests/run.sh
+      - name: The LLM worker checks itself
+        if: ${{ !cancelled() }}
+        run: python llm-worker/worker.py --selftest
+      - name: Python types
+        if: ${{ !cancelled() }}
+        run: ty check --python "$VIRTUAL_ENV" --output-format github auth-events-worker vault-worker
+      - name: Python locks match their requirements
+        if: ${{ !cancelled() }}
+        run: scripts/python-locks.sh
+      - name: YARA rules compile with the scanner's own yara
+        if: ${{ !cancelled() }}
+        run: |
+          image="$(awk '/^FROM /{print $2; exit}' payload-analysis/yara/Dockerfile)"
+          docker run --rm -v "$PWD:/work:ro" -w /work "$image" sh -euc '
+            apk add --no-cache bash git yara >/dev/null
+            payload-analysis/yara/check-corpus.sh
+            yara -w payload-analysis/yara/rules/index.yar /dev/null
+            payload-analysis/yara/tests/test_sync_yara.sh'
+
+  ml-worker:
+    name: ml-worker tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - *uv
+      - *venv
+      - name: Test with the packages of the image
+        run: |
+          uv pip install --require-hashes --index-strategy unsafe-best-match -r ml-worker/requirements.lock
+          uv pip install pytest
+          python -m pytest ml-worker/tests -q
+
+  images:
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-images.yml@ea981727b4a14bc39d6234f03a90ab6699053694
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      full: ${{ github.event.schedule == '47 3 * * 0' }}
+
+  gate:
+    name: CI gate
+    needs: [gates, main-green, tests, ml-worker, images]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "gates, main-green, tests, ml-worker, images: $RESULTS"
+          case " $RESULTS " in *failure* | *cancelled*) exit 1 ;; esac

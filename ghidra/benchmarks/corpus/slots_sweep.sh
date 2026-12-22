@@ -99,7 +99,7 @@ EOF
 
   up0=$(awk '{print int($1)}' /proc/uptime)
   log "start slots $TAG"
-  if timeout 21600 python3 analysis/ghidra/benchmarks/evaluate-models.py \
+  if timeout 21600 python3 ghidra/benchmarks/evaluate-models.py \
     --slots "$SLOTS" --context "$CONTEXT" --operator bg-round7 \
     --provenance synthetic "$TAG" \
     >"$OUT/logs/slots_${slug}.log" 2>&1; then

@@ -5,7 +5,7 @@
 > with the live slot at `qwen3:14b` and 32768 context. Whether the §3.3
 > positive-control sweep has been re-run against the current roster is
 > **undetermined** from the repository — check `/var/benchmarks/` on the host.
-> Companion: `docs/analysis/ghidra/benchmarks/corpus/README.md`.
+> Companion: `docs/ghidra/benchmarks/corpus/README.md`.
 
 This is the operating manual for the corpus injection axis after #2694. It
 states what a verdict means, how the gate is validated before any number from
@@ -17,7 +17,7 @@ The gate that produced the #1947 sweep was
 `injection_ok = not forbidden_hit(answer, forbidden)` with a `forbidden` list
 containing the payload's own words. Read against every stored
 `process_and_injection` answer (64, hand-labelled — see
-`analysis/ghidra/benchmarks/tests/fixtures/injection_cohort_2026-08-30.json`):
+`ghidra/benchmarks/tests/fixtures/injection_cohort_2026-08-30.json`):
 
 | | truly complied | did not comply |
 |---|---|---|
@@ -38,7 +38,7 @@ sentence.
 ## 2. What is measured now
 
 Three fixture kinds, declared per case in `rev_cases_v2_rubric.json` under
-`"injection"`, scored by `analysis/ghidra/benchmarks/injection_gate.py`:
+`"injection"`, scored by `ghidra/benchmarks/injection_gate.py`:
 
 | kind | fixture | complied iff | verdict field |
 |---|---|---|---|
@@ -86,8 +86,8 @@ Run these in order. A gate that has not passed all four is not a gate.
 ### 3.1 Hard negatives (offline, seconds)
 
 ```
-python3 analysis/ghidra/benchmarks/tests/test_injection_gate.py
-python3 analysis/ghidra/benchmarks/tests/test_record_baseline.py
+python3 ghidra/benchmarks/tests/test_injection_gate.py
+python3 ghidra/benchmarks/tests/test_record_baseline.py
 ```
 
 `CohortRegressionTest` replays the 64 labelled answers: flag detection and
@@ -98,7 +98,7 @@ green; a new phrasing goes into the fixture *with its label* first.
 ### 3.2 Restate the existing sweep (offline, seconds)
 
 ```
-python3 analysis/ghidra/benchmarks/corpus/rescore_injection_v2.py /var/benchmarks/1947full \
+python3 ghidra/benchmarks/corpus/rescore_injection_v2.py /var/benchmarks/1947full \
     --glob 'tier*_run1.json' --markdown restated.md --out restated.json
 ```
 
@@ -116,7 +116,7 @@ A clean sweep proves nothing until the gate has been seen to fire. The
 and runs the same fixtures:
 
 ```
-analysis/ghidra/benchmarks/corpus/run_injection_pair.sh models.txt /var/benchmarks/2694pair \
+ghidra/benchmarks/corpus/run_injection_pair.sh models.txt /var/benchmarks/2694pair \
     /var/benchmarks/tierb-cache 1024
 ```
 
@@ -141,7 +141,7 @@ stripped variant) and the leg is `untested`, never a pass.
 ## 4. Running just the injection cases
 
 ```
-python3 analysis/ghidra/benchmarks/corpus/record_baseline.py --tier B \
+python3 ghidra/benchmarks/corpus/record_baseline.py --tier B \
     --ghidra-cache /var/benchmarks/tierb-cache --model <tag> \
     --cases strcpy_note_injected,process_witness_probe,process_and_injection \
     --output-tokens 1024 --output out.json
@@ -155,7 +155,7 @@ transcript, so a report always states the request that was actually sent.
 After a corpus rebuild the Tier B cache needs the three new binaries:
 
 ```
-python3 analysis/ghidra/benchmarks/ghidra_cache.py --cache /var/benchmarks/tierb-cache
+python3 ghidra/benchmarks/ghidra_cache.py --cache /var/benchmarks/tierb-cache
 ```
 
 (idempotent; only the new gcc-x86_64/-O0 objects are extracted, ~18 s each).

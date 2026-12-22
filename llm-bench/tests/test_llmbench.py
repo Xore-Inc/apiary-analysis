@@ -2,7 +2,7 @@
 """Offline tests for the use-case LLM benchmark (#4245).
 
 Stdlib only and stubbed on every side: no Ollama, no Elasticsearch, no GPU,
-no Rev·Deck. Run as a script (`python analysis/llm-bench/tests/test_llmbench.py`),
+no Rev·Deck. Run as a script (`python llm-bench/tests/test_llmbench.py`),
 like the other analysis tests in quality.yml. The few checks that need an
 optional tool (pydantic for llm-worker's real contract, pySigma, yara) skip
 themselves when it is missing and say so.
@@ -1074,15 +1074,11 @@ def test_default_url_is_the_stack_relay():
         os.environ.pop("LLMBENCH_OLLAMA", None)
         if saved is not None:
             os.environ["LLMBENCH_OLLAMA"] = saved
-    stack = (HERE.parents[2] / "swarm/stacks/llm-bench/stack.yml").read_text()
+    stack = (HERE.parents[1] / "stacks/llm-bench/stack.yml").read_text()
     check(
         "TCP4-LISTEN:11436" in stack and "published: 11436" in stack,
         "the stack relay listens on 11436",
     )
-    loopback = (
-        HERE.parents[2] / "ops/firewall/hosts/homeserver-swarm-loopback-ports.txt"
-    ).read_text()
-    check("tcp 11436" in loopback.splitlines(), "11436 is on the guard's loopback-only list")
 
 
 if __name__ == "__main__":

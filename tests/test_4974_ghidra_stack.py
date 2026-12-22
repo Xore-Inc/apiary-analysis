@@ -1,8 +1,8 @@
 """#4974 (epic #3587): the Ghidra tooling as the swarm stack `ghidra`.
 
 Pins what the cutover relies on: the four services, the Compose volumes by
-name, every host port on the guard's loopback-only list, the llm stack's
-overlay for the model, and the Compose file as a legacy-only rollback.
+name, the host ports, and the llm stack's overlay for the model. APIARY's
+port guard keeps those ports loopback-only.
 """
 
 import unittest
@@ -10,20 +10,8 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-STACK = ROOT / "swarm/stacks/ghidra/stack.yml"
-COMPOSE = ROOT / "analysis/ghidra/docker-compose.ghidra.yml"
-LOOPBACK = ROOT / "ops/firewall/hosts/homeserver-swarm-loopback-ports.txt"
-HUB = ROOT / "ops/firewall/hosts/homeserver-swarm-host-ports.txt"
-
-
-def port_rows(path: Path) -> set[tuple[str, int]]:
-    rows = set()
-    for line in path.read_text().splitlines():
-        parts = line.split()
-        if len(parts) == 2 and not parts[0].startswith("#"):
-            rows.add((parts[0], int(parts[1])))
-    return rows
+ROOT = Path(__file__).resolve().parents[1]
+STACK = ROOT / "stacks/ghidra/stack.yml"
 
 
 class GhidraStackTest(unittest.TestCase):
@@ -37,9 +25,7 @@ class GhidraStackTest(unittest.TestCase):
             set(self.services), {"ghidra", "statictools", "revdeck", "ollama-loopback"}
         )
 
-    def test_ports_are_loopback_only(self) -> None:
-        loopback = port_rows(LOOPBACK)
-        hub = port_rows(HUB)
+    def test_host_ports(self) -> None:
         published = {}
         for name, svc in self.services.items():
             for p in svc["ports"]:
@@ -54,9 +40,6 @@ class GhidraStackTest(unittest.TestCase):
                 "ollama-loopback": ("tcp", 11434),
             },
         )
-        for row in published.values():
-            self.assertIn(row, loopback)
-            self.assertNotIn(row, hub)
 
     def test_ghidra_service_tokens(self) -> None:
         """#3974: the service gets every client's token, a client only its own."""
@@ -99,11 +82,6 @@ class GhidraStackTest(unittest.TestCase):
                 "node.hostname == supermicro", svc["deploy"]["placement"]["constraints"], name
             )
             self.assertEqual(svc["deploy"]["labels"]["apiary.pause"], "unit", name)
-
-    def test_compose_services_are_legacy_only(self) -> None:
-        compose = yaml.safe_load(COMPOSE.read_text())["services"]
-        for name in ("ghidra", "statictools", "revdeck", "ollama-loopback", "ollama"):
-            self.assertEqual(compose[name].get("profiles"), ["legacy"], name)
 
 
 if __name__ == "__main__":

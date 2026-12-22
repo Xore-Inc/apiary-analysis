@@ -1,7 +1,7 @@
 """Tests for the on-demand GitHub analysis (#4141). Synthetic bytes only, no network.
 
 Run with a Python that has yara-python (the rule tests skip without it):
-    python3 -I analysis/github/tests/test_gh_analysis.py
+    python3 -I github/tests/test_gh_analysis.py
 The publish test builds a real archive (needs gpg and 7za) and pushes to a local bare repo
 that stands in for Xore/Honeypot.
 """

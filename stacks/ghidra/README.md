@@ -2,13 +2,13 @@
 
 Part of epic #3587. It has four services, all pinned to the homeserver
 (`node.hostname == supermicro`). Together they replace the Compose project
-`ghidra` (`analysis/ghidra/docker-compose.ghidra.yml`, containers `ghidra-*-1`).
+`ghidra` (`ghidra/docker-compose.ghidra.yml`, containers `ghidra-*-1`).
 
 | Service | Image (GHCR, by digest) | Host port | Used by |
 |---|---|---|---|
-| `ghidra` | `honeypot-ghidra` (`analysis/ghidra/service`) | 127.0.0.1:9090 | ghidra-worker, gpu-queue drain; revdeck as `ghidra:9090` |
-| `statictools` | `honeypot-ghidra-statictools` (`analysis/ghidra/statictools`) | 127.0.0.1:9091 | ghidra-worker |
-| `revdeck` | `honeypot-revdeck` (`analysis/ghidra/revdeck-proxyfix/Dockerfile`) | 127.0.0.1:19500 (container 5000) | ghidra-worker, gpu-queue drain (`REVDECK_API_BASE`) |
+| `ghidra` | `honeypot-ghidra` (`ghidra/service`) | 127.0.0.1:9090 | ghidra-worker, gpu-queue drain; revdeck as `ghidra:9090` |
+| `statictools` | `honeypot-ghidra-statictools` (`ghidra/statictools`) | 127.0.0.1:9091 | ghidra-worker |
+| `revdeck` | `honeypot-revdeck` (`ghidra/revdeck-proxyfix/Dockerfile`) | 127.0.0.1:19500 (container 5000) | ghidra-worker, gpu-queue drain (`REVDECK_API_BASE`) |
 | `ollama-loopback` | `honeypot-socat` | 127.0.0.1:11434 | ghidra-worker, gpu-queue drain, model-drift, llm-injection-suite |
 
 The model is the untouched `llm` stack. `revdeck` and `ollama-loopback` reach
@@ -92,7 +92,7 @@ This stack does not use it, and nothing here may touch it.
 
 The Dockerfile next to the ProxyFix shim fetches
 `biniamf/ai-reverse-engineering` at `REVDECK_REF`, the commit pinned in
-`analysis/ghidra/install-analysis-host.sh`. It then repeats upstream's
+`ghidra/install-analysis-host.sh`. It then repeats upstream's
 `webui/Dockerfile`, with these differences:
 
 - it uses the fleet's digest-pinned Python base;
@@ -101,7 +101,7 @@ The Dockerfile next to the ProxyFix shim fetches
 
 To bump Rev·Deck:
 
-1. Change the commit in both places. `scripts/tests/test_3587_revdeck_image.py` checks that they agree.
+1. Change the commit in both places. `tests/test_3587_revdeck_image.py` checks that they agree.
 2. Merge, so CI pushes the image.
 3. Re-pin the digest here from the main run's `image-digests` artifact.
 4. Deploy.
@@ -135,7 +135,7 @@ stopped with `restart=no`. They are listed on #3956. To roll back:
 1. Run `ops/swarm/stackctl.py pause ghidra` to free the ports.
 2. On the homeserver, run `docker start ghidra-ghidra-1 ghidra-statictools-1 ghidra-revdeck-1 ghidra-ollama-loopback-1`.
 
-The Compose services in `analysis/ghidra/docker-compose.ghidra.yml` are behind
+The Compose services in `ghidra/docker-compose.ghidra.yml` are behind
 the `legacy` profile, so a plain `up` starts nothing.
 
 `install-analysis-host.sh` no longer starts containers. It checks that the

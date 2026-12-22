@@ -64,7 +64,7 @@ if _token_file:
 # SYSTEM_PROMPT when it starts a thread, so every new thread carries it. The
 # worker repeats the instruction in its own request, so a container without
 # this shim still produces the block most of the time. Must equal
-# analysis/ghidra/worker/revdeck_followup.py NEXT_STEPS_PROTOCOL
+# ghidra/worker/revdeck_followup.py NEXT_STEPS_PROTOCOL
 # (test_revdeck_followup.py checks it).
 NEXT_STEPS_PROTOCOL = (
     "Machine-readable next steps: end every final answer with one fenced code"

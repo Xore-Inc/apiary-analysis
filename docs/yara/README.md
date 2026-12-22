@@ -1,11 +1,11 @@
 # YARA scanner sidecar
 
 > **Location:** this is the operator doc, not the tree itself. The scanner
-> lives at `arcane/home/honeypot-payload-analysis/analysis/yara/` — moved
+> lives at `payload-analysis/yara/` — moved
 > there by #1502 when the honeypot-payload-analysis stack became
 > self-contained. Every path below is relative to that directory, and
 > compose commands run from `arcane/home/honeypot-payload-analysis/`.
-> `scripts/check-yara-corpus.sh` knows both locations already.
+> `payload-analysis/yara/check-corpus.sh` knows both locations already.
 
 A networkless, non-executing scanner over hash-addressed captures. `scanner.py`
 walks the payload roots on an interval and writes `results.json`; the dashboard
@@ -27,14 +27,14 @@ design, since it reads live malware.
 | `rules/upstream/AUTO_RULES` | The rule names defined under `upstream/auto/` |
 | `rules/upstream/DROPPED` | Upstream files this corpus does **not** include, with yara's reason. Currently empty |
 
-`scripts/check-yara-corpus.sh` enforces in CI that `rules/upstream/` still
+`payload-analysis/yara/check-corpus.sh` enforces in CI that `rules/upstream/` still
 matches the lock and that `index.yar` names exactly the vendored files. It
 skips cleanly if nothing has been vendored.
 
 ## Updating the corpus
 
 ```bash
-arcane/home/honeypot-payload-analysis/analysis/yara/sync-yara.sh   # --dry-run to see what would change
+payload-analysis/yara/sync-yara.sh   # --dry-run to see what would change
 ```
 
 Needs `yara` or `yarac` on PATH; it refuses to run without one. Then rebuild the

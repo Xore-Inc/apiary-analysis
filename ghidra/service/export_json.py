@@ -8,7 +8,7 @@
 # replaces (that image's own export script carries no license, so it
 # couldn't be reused verbatim even if the shape were identical).
 #
-# analysis/ghidra/worker/ghidra-worker.py's GhidraClient only ever reads
+# ghidra/worker/ghidra-worker.py's GhidraClient only ever reads
 # functions.json, strings.json, and imports.json (confirmed directly
 # against its own docstring and _request call sites). decompiled.json and
 # xrefs.json below are for #1164's locally-evaluated RevDeck rewrite --

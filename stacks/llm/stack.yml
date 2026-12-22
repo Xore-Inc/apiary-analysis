@@ -5,7 +5,7 @@
 # `llm_ollama`: the Galah broker (stack network), the backend (connected by
 # apiary-overlay-attach) and the host-side Ghidra units (through the Compose
 # forwarder ollama-loopback on 127.0.0.1:11434). The Compose Ollama in
-# analysis/ghidra stays behind the `legacy` profile as the rollback
+# ghidra stays behind the `legacy` profile as the rollback
 # (README.md).
 #
 # One owner of the GPU at a time: while the #3706 benchmark runs, this stack
@@ -13,7 +13,7 @@
 # benchmark's device request, so the pause is the only guard.
 services:
   ollama:
-    # A version bump is a re-qualification event (#2062, analysis/ghidra/
+    # A version bump is a re-qualification event (#2062, ghidra/
     # models/approved-models.json). 0.40 migrates the model store
     # (models/manifests-v2), so this service never mounts the 0.34.4
     # benchmark volume ghidra_ollama_models (README.md).

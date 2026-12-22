@@ -4,7 +4,7 @@
 # Compose build needed a hand-cloned checkout next to the compose file.
 #
 # The upstream source is fetched by BuildKit at exactly the pinned commit
-# (the same REVDECK_REF as analysis/ghidra/install-analysis-host.sh; bump both
+# (the same REVDECK_REF as ghidra/install-analysis-host.sh; bump both
 # together). The steps after that mirror upstream's own webui/Dockerfile at
 # that commit: non-root appuser (uid 10001), /data and /var/log/revdeck as the
 # only writable paths, the vendored Mermaid integrity gate, gunicorn.

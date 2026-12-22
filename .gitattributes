@@ -1,0 +1,8 @@
+* text=auto eol=lf
+
+# The vendored rules are checked byte for byte against their MANIFEST.
+payload-analysis/yara/rules/** text eol=lf
+payload-analysis/yara/rules/upstream/** linguist-vendored
+
+# Function ID databases for Ghidra
+*.fidbf binary

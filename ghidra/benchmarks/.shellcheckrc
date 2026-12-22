@@ -1,0 +1,2 @@
+# Drivers of finished benchmark rounds, kept as they ran. Only errors matter here.
+disable=SC1010,SC2010,SC2033,SC2034,SC2097,SC2098,SC2155,SC2164

@@ -53,7 +53,7 @@ source-side twin of the destination-side refusal in `TranscriptWriter.__init__`.
 A free argparse choice is what made the claim worthless; the enum member is
 only worth having once something reads it.
 
-This partly supersedes `docs/analysis/ghidra/benchmarks/README.md`, which tells
+This partly supersedes `docs/ghidra/benchmarks/README.md`, which tells
 the operator to preserve the raw report outside the repository for everything.
 That rule was written when the report was a score summary; it still governs
 `captured` runs, and the other two now commit their transcripts instead.
@@ -288,7 +288,7 @@ PROVENANCES = (PROVENANCE_SYNTHETIC, PROVENANCE_LIVE_MODEL, PROVENANCE_CAPTURED)
 # Tier C: Ghidra output refined by LLM4Decompile-Ref (x86/x86-64 only).
 TIERS = ("A", "B", "C")
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SYNTHETIC_ROOT = REPO_ROOT / "docs" / "benchmarks" / "runs"
 
 TRANSCRIPT_FILENAME = "transcripts.jsonl"

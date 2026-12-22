@@ -32,7 +32,7 @@ whatever they said.
 No model, no GPU, no Ollama, no network: the scorer is driven over in-memory
 documents and the adjudicator is a constant lambda.
 
-Run: python analysis/ghidra/benchmarks/tests/test_rescore_cap_propagation.py  (CI quality.yml)
+Run: python ghidra/benchmarks/tests/test_rescore_cap_propagation.py  (CI quality.yml)
 """
 
 import hashlib

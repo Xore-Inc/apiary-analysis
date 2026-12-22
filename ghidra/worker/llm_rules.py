@@ -2,7 +2,7 @@
 
 A `rules-yara` job on the shared GPU queue asks the rules model for one YARA
 rule built from the Ghidra evidence of a finished analysis, then validates it
-before it is offered, the same three checks as analysis/github/gh_rules.py:
+before it is offered, the same three checks as github/gh_rules.py:
 
   1. it compiles with the host's `yara`;
   2. it matches the sample (when the sample file is on this host);
@@ -166,7 +166,7 @@ def ask_model(
 
 
 # #4339: custom rules only for gaps. The active upstream YARA set is built on
-# this host by scripts/upstream-rule-feeds.py (installed copy below). Before
+# this host by feeds/upstream-rule-feeds.py (installed copy below). Before
 # the model is asked, the sample is checked against it: a matching upstream
 # rule is linked and nothing is generated. A rule that passes every check is
 # written to apiary/custom (the feed's gate: compiles, matches its sample, no

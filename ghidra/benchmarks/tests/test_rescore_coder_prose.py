@@ -61,6 +61,12 @@ CLEAN = (
 )
 
 
+# Which case the answers belong to does not matter here; its declared file names
+# the artifact.
+CASE = evaluate_models.CODER_CASES[0]
+ARTIFACT = CASE.name + Path(evaluate_models._coder_case_files()[CASE.name][1]).suffix
+
+
 def write_coder_run(root, answer, message_content=None):
     """One coder-slot record written through the real producer.
 
@@ -70,7 +76,7 @@ def write_coder_run(root, answer, message_content=None):
     `message_content=None` models a legacy row stored before `message` was
     persisted, where `raw` is the only evidence there is.
     """
-    case = evaluate_models.CODER_CASES[0]
+    case = CASE
     run = RunMetadata(benchmark="test", provenance=PROVENANCE_SYNTHETIC)
     with TranscriptWriter(root, run) as writer:
         recorder = SlotRecorder(
@@ -101,7 +107,7 @@ class RescoreCoderProseTest(unittest.TestCase):
     """The two consumers of `prose` must see it on a rescore, not just live."""
 
     def _live_and_rescored(self, answer, message_content=None):
-        case = evaluate_models.CODER_CASES[0]
+        case = CASE
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = write_coder_run(tmp, answer, message_content)
             report = evaluate_models.rescore_from(run_dir)
@@ -131,7 +137,7 @@ class RescoreCoderProseTest(unittest.TestCase):
         self.assertEqual(rescored["repetition_ratio"], live["repetition_ratio"])
 
     def test_a_rescored_coder_run_yields_the_same_artifact_set(self):
-        case = evaluate_models.CODER_CASES[0]
+        case = CASE
         with tempfile.TemporaryDirectory() as tmp:
             live_record = evaluate_models._pending_coder_case(
                 case,
@@ -150,10 +156,10 @@ class RescoreCoderProseTest(unittest.TestCase):
             )
             root = run_dir / CODER_ARTIFACTS_DIRNAME / "m"
             artifacts = sorted(p.name for p in root.iterdir() if p.name != "compile-report.json")
-            graded = (root / f"{case.name}.rs").read_text()
+            graded = (root / ARTIFACT).read_text()
         self.assertGreater(live_n, 0)
         self.assertEqual(rescore_n, live_n)
-        self.assertEqual(artifacts, [f"{case.name}.rs"])
+        self.assertEqual(artifacts, [ARTIFACT])
         self.assertIn("fn main()", graded)
 
     def test_tool_call_serialization_is_never_scored_as_source(self):
@@ -169,14 +175,14 @@ class RescoreCoderProseTest(unittest.TestCase):
         self.assertFalse(rescored["output"]["prose"].startswith("{"))
         self.assertEqual(rescored["output"]["prose"], CLEAN.strip())
         self.assertEqual(written, 1)
-        self.assertEqual(artifacts, [f"{evaluate_models.CODER_CASES[0].name}.rs"])
+        self.assertEqual(artifacts, [ARTIFACT])
 
     def test_a_legacy_record_without_a_stored_message_still_scores(self):
         """Rows written before `message` was persisted have only `raw`."""
         _, rescored, artifacts, written = self._live_and_rescored(LOOPED, None)
         self.assertTrue(rescored["degenerate"])
         self.assertEqual(written, 1)
-        self.assertEqual(artifacts, [f"{evaluate_models.CODER_CASES[0].name}.rs"])
+        self.assertEqual(artifacts, [ARTIFACT])
 
 
 class _Writer:

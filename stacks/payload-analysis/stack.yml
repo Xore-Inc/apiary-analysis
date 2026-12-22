@@ -11,9 +11,9 @@
 #   no docker_gwbridge leg) and joined by nothing else, so a task has no peer
 #   and no path off the host, the same isolation in practice.
 # - dedupe-payloads.py is a versioned swarm config (configs/, a copy of
-#   arcane/home/honeypot-payload-analysis/analysis/dedupe-payloads.py; a test
+#   payload-analysis/dedupe-payloads.py; a test
 #   keeps the two equal) instead of a bind from the project directory.
-# - yara-scanner is the GHCR build of analysis/yara instead of a local build.
+# - yara-scanner is the GHCR build of payload-analysis/yara instead of a local build.
 # - Compose's /tmp tmpfs options (noexec,nosuid,nodev,uid=0) have no stack
 #   equivalent; the long-syntax tmpfs keeps a 64 MiB size and mode 1777. The
 #   scanner only reads samples, it never executes them, and the root

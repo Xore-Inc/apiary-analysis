@@ -38,7 +38,7 @@ from harmony_policy import refuse_harmony_model_without_adaptation  # noqa: E402
 
 # Production ai_triage's import budget: ghidra-worker.py slices its
 # deduplicated list to GHIDRA_TRIAGE_MAX_IMPORTS (default 150) and
-# docs/analysis/ghidra/AI_TRIAGE.md documents the result as "150/312
+# docs/ghidra/AI_TRIAGE.md documents the result as "150/312
 # imports". Prompt parity is this script's stated premise, and it held for
 # strings while imports quietly stayed unbounded -- an import-heavy live
 # capture got shown evidence production would never present (#2050). Kept

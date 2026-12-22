@@ -11,7 +11,7 @@
 > — the GPU is shared between both workloads; §5 here is the coordination
 > contract.
 > **Setting up GPU passthrough itself?** See
-> [`gpu-docker-passthrough.md`](gpu-docker-passthrough.md) — driver
+> [`gpu-docker-passthrough.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/gpu-docker-passthrough.md) — driver
 > install, nvidia-container-toolkit, and the compose/`docker run` syntax
 > for handing a container the GPU. This guide assumes that's already done.
 
@@ -77,7 +77,7 @@ host evidence: `lspci` showed a single AD104GL controller and containers
 enumerated one compute device — the earlier two-card *Turing-plus-Ada*
 compute hypothesis is refuted) and pinned as the runtime-governance
 authority in
-`analysis/ghidra/models/approved-models.json`, which
+`ghidra/models/approved-models.json`, which
 `model-governance.py check-runtime` diffs live `nvidia-smi` against every
 5 minutes:
 
@@ -92,7 +92,7 @@ authority in
   host is no longer single-GPU, and this matters concretely in §4.4: a
   `count: 1` reservation picks an arbitrary card, which is the same class of
   bug `count: all` caused. Pin `device_ids` to the Ada's UUID, as
-  `analysis/ghidra/docker-compose.ghidra.gpu.yml` already does.
+  `ghidra/docker-compose.ghidra.gpu.yml` already does.
 - Driver: `approved-models.json` records **595.84** as `approved_host.driver`,
   the authority this section nominated above. The live host has moved past
   that record: `nvidia-smi` reported **615.71.09** on 2026-10-17, so check
@@ -234,7 +234,7 @@ unconditional on every `up`, which is the gate the overlay exists to keep shut.
 Pin it by UUID. The removed overlay first said `count: all`, which on this two-card
 host (§3, #1539) would have handed `ml-worker` the Quadro P2200 reserved for the
 Windows sandbox VM as well. It now sets `device_ids` to the Ada's UUID, as
-`analysis/ghidra/docker-compose.ghidra.gpu.yml` does. `ML_DEVICE: auto | cpu`
+`ghidra/docker-compose.ghidra.gpu.yml` does. `ML_DEVICE: auto | cpu`
 belongs in that overlay, not the base file.
 
 Keep the existing `memory: 2g` / `cpus: "2.0"` limits; GPU memory is governed
@@ -251,7 +251,7 @@ or not at all.
 
 | Consumer | Typical VRAM | When active |
 |---|---|---|
-| ollama (`qwen3:14b`, promoted for all 3 slots under #568) | ~10.2 GiB at production's 8k context; up to ~14.1 GiB at the ghidra slot's 32k context (both live-measured, see `docs/local-llm-model-evaluation.md`'s #568 section) | On LLM requests; the ghidra/revdeck slots run under the shared server default `OLLAMA_KEEP_ALIVE=30m` (kept resident across a drain's queue, see `analysis/ghidra/docker-compose.ghidra.yml`) — the llm-worker slot overrides that per-request with `LLM_KEEP_ALIVE=10m` and unloads 10 min after its own last use |
+| ollama (`qwen3:14b`, promoted for all 3 slots under #568) | ~10.2 GiB at production's 8k context; up to ~14.1 GiB at the ghidra slot's 32k context (both live-measured, see `docs/local-llm-model-evaluation.md`'s #568 section) | On LLM requests; the ghidra/revdeck slots run under the shared server default `OLLAMA_KEEP_ALIVE=30m` (kept resident across a drain's queue, see `ghidra/docker-compose.ghidra.yml`) — the llm-worker slot overrides that per-request with `LLM_KEEP_ALIVE=10m` and unloads 10 min after its own last use |
 | ml-worker inference (LSTM-AE + embedder) | ~0.5–1 GiB | Every poll cycle (30 s), briefly |
 | ml-worker retrain | ~1–2 GiB | Every 6 h, minutes |
 
@@ -469,4 +469,4 @@ idle. That failure is silent, which is why T2 greps the log line rather than
 trusting the build.
 
 Record the verified pins here when this deploys, and update the status line.
-Do not restore the checklist form — see [`security-fixes.md`](security-fixes.md).
+Do not restore the checklist form — see [`security-fixes.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/security-fixes.md).

@@ -1,4 +1,4 @@
-"""scripts/upstream-reputation-feeds.py (#4339 feeds-2): feed parsers, the lookup
+"""feeds/upstream-reputation-feeds.py (#4339 feeds-2): feed parsers, the lookup
 rules (hashes, IPs and domains only; never the fleet, private ranges or our own
 domains; cache, budget, backoff, rejected keys) and key handling."""
 
@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location(
-    "urf2", ROOT / "scripts" / "upstream-reputation-feeds.py"
+    "urf2", ROOT / "feeds" / "upstream-reputation-feeds.py"
 )
 urf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(urf)

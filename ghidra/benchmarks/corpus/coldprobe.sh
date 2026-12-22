@@ -57,7 +57,7 @@ run() { # tier tag slug n
   docker exec ghidra-ollama-1 ollama stop "$tag" >/dev/null 2>&1 # cold every run
   sleep 5
   echo "$(date -u +%H:%M:%S) start $tier $slug run$n  (load $(cut -d' ' -f1 /proc/loadavg))"
-  timeout 10800 python3 analysis/ghidra/benchmarks/corpus/record_baseline.py \
+  timeout 10800 python3 ghidra/benchmarks/corpus/record_baseline.py \
     --tier "$tier" $extra --model "$tag" \
     --operator coldprobe-3023 --provenance synthetic \
     --output "$out" >"$OUT/logs/cold_tier${tier}_${slug}_run${n}.log" 2>&1

@@ -235,7 +235,7 @@ DEEPDIVE_HEXDUMP_PREVIEW_BYTES = int(os.environ.get("GHIDRA_DEEPDIVE_HEXDUMP_PRE
 
 # ── Static tools: fuzzy hashing and structural parsing (#85, #138) ──────────
 #
-# ssdeep/tlsh and lief run in their own container (analysis/ghidra/statictools)
+# ssdeep/tlsh and lief run in their own container (ghidra/statictools)
 # rather than as a host pip install, for the reason this file's own docstring
 # gives for staying stdlib-only: they are compiled/C-extension dependencies,
 # exactly what that rule exists to keep off the host.
@@ -266,7 +266,7 @@ EMBEDDED_DIR = Path(os.environ.get("GHIDRA_EMBEDDED_DIR", "/var/lib/honeypot-ghi
 EMBEDDED_MAX_DEPTH = int(os.environ.get("GHIDRA_EMBEDDED_MAX_DEPTH", "5"))
 EMBEDDED_MAX_NODES = int(os.environ.get("GHIDRA_EMBEDDED_MAX_NODES", "8"))
 # Upstream YARA feed (#4339), compiled and switched atomically by
-# scripts/upstream-rule-feeds.py; the host's yara runs it. Missing file: skipped.
+# feeds/upstream-rule-feeds.py; the host's yara runs it. Missing file: skipped.
 YARA_RULES = Path(
     os.environ.get("GHIDRA_YARA_RULES", "/var/lib/apiary/rules/yara/current/rules.yarc")
 )
@@ -282,7 +282,7 @@ YARA_TIMEOUT = int(os.environ.get("GHIDRA_YARA_TIMEOUT", "180"))
 # that it is Ollama.
 #
 # Why this lives in the worker rather than in Rev·Deck, which the plan named:
-# Rev·Deck is not vendored (analysis/ghidra/revdeck/ holds a README telling an
+# Rev·Deck is not vendored (ghidra/revdeck/ holds a README telling an
 # operator to clone it by hand), so there is no contract here to code against —
 # and the header of this file records what happened the last time endpoints
 # were taken from a plan document instead of from a running service. Rev·Deck
@@ -385,7 +385,7 @@ TRIAGE_STRING_CHARS = int(os.environ.get("GHIDRA_TRIAGE_STRING_CHARS", "200"))
 # ── Rev·Deck automated triage (#78) ─────────────────────────────────────────
 #
 # biniamf/ai-reverse-engineering, vendored by an operator into
-# analysis/ghidra/revdeck/ai-reverse-engineering (see docs/analysis/ghidra/revdeck/README.md) and
+# ghidra/revdeck/ai-reverse-engineering (see docs/ghidra/revdeck/README.md) and
 # run behind docker-compose.ghidra.yml's `revdeck` profile. A second,
 # independent aid alongside triage() above, not a replacement: that function
 # asks the local model one narrow JSON-extraction question over a bounded
@@ -489,7 +489,7 @@ LOCAL_SUFFIXES = (".local", ".internal", ".lan", ".localdomain", ".home.arpa")
 # would mean hundreds of requests plus range discovery. The worker already
 # holds the bytes.
 #
-# Corrected from analysis/ghidra/scripts/findcrypt.py, which had two faults
+# Corrected from ghidra/scripts/findcrypt.py, which had two faults
 # that matter because an alert path is built on this:
 #
 #   * "expand 32-byte k" was labelled RC4_INIT_CHECK. It is the ChaCha20 and
@@ -4618,7 +4618,7 @@ def selftest() -> int:
     if not ok:
         print("\nStart it with:")
         print("  ops/swarm/stackctl.py deploy ghidra   # from the admin workstation")
-        print(f"or check the token in {API_TOKEN_FILE} (swarm/stacks/ghidra/README.md)")
+        print(f"or check the token in {API_TOKEN_FILE} (stacks/ghidra/README.md)")
         return 1
 
     # Exercise the whole chain on a known-good local binary. Anything with code
