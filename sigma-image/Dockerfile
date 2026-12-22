@@ -11,7 +11,7 @@ RUN apt-get update \
 # complete, hash-pinned set, see its header). uv is mounted from its
 # digest-pinned image for this step only; its venv has no pip.
 COPY requirements.txt /tmp/requirements.txt
-RUN --mount=from=ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8,source=/uv,target=/opt/uv/uv \
+RUN --mount=from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f,source=/uv,target=/opt/uv/uv \
     /opt/uv/uv venv --python /usr/bin/python3 /opt/sigma \
     && /opt/uv/uv pip install --no-cache --no-deps --only-binary :all: --require-hashes \
         --python /opt/sigma/bin/python -r /tmp/requirements.txt \
