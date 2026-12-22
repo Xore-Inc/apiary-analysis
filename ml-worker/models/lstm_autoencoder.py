@@ -521,7 +521,7 @@ class LSTMAEModel:
     def _load_latest(self) -> None:
         link = os.path.join(self.model_dir, "current_lstm_ae.pt")
         if os.path.exists(link):
-            ckpt = torch.load(link, map_location=self.device)
+            ckpt = torch.load(link, map_location=self.device, weights_only=True)
             self.net.load_state_dict(ckpt["model"])
             self.threshold = ckpt.get("threshold", 0.05)
             self.calib = ckpt.get("calib")  # #2894: absent on a pre-#2894 checkpoint

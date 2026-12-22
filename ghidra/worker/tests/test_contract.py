@@ -60,6 +60,8 @@ class Client:
 
 
 def fake_dot(command, **_):
+    if command[0] != "dot":  # the free GPU memory is asked for the same way
+        raise FileNotFoundError(command[0])
     Path(command[-1]).write_text("<svg/>")
 
 

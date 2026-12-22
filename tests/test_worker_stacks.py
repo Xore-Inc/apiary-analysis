@@ -1,6 +1,7 @@
 """What the stacks of the three Python workers have to keep."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,13 @@ def test_elasticsearch_over_the_overlay_with_a_secret(name):
         assert spec["cap_drop"] == ["ALL"], service
 
 
+@pytest.mark.parametrize("name", WORKERS)
+def test_every_elasticsearch_client_gets_the_certificate_and_login(name):
+    calls = re.findall(r"Elasticsearch\([^\n]*", (ROOT / name / "worker.py").read_text())
+    assert calls
+    assert all("**es_auth_kwargs()" in call for call in calls), calls
+
+
 def test_our_home_network_stays_out_of_git():
     worker = stack("ml-worker")["services"]["ml-worker"]
     assert "ML_HOME_NET" not in worker["environment"]
@@ -50,6 +58,10 @@ def test_llm_worker_reads_captures_with_the_approved_model():
     model = approved["slots"]["sessions"]["artifact"]
     assert env["LLM_MODEL"] == model["tag"]
     assert env["LLM_EXPECTED_MODEL_DIGEST"] == model["digest"]
+    # The worker refuses any other model, so an old digest stops it silently.
+    canary = yaml.safe_load((ROOT / "llm-worker/docker-compose.synthetic-canary.yml").read_text())
+    pinned = canary["services"]["llm-worker"]["environment"]["LLM_EXPECTED_MODEL_DIGEST"]
+    assert pinned == model["digest"]
     assert worker["networks"] == ["es", "ollama"]
     mounts = {m["target"]: m for m in worker["volumes"]}
     for root in ("/payloads/cowrie", "/payloads/scripts"):
