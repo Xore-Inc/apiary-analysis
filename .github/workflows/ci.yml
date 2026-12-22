@@ -19,14 +19,14 @@ concurrency:
 
 jobs:
   gates:
-    uses: Xore-Inc/apiary-build/.github/workflows/reuse-gates.yml@ea981727b4a14bc39d6234f03a90ab6699053694
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-gates.yml@ef5d316e3a6ede428c35fe3ee53617cc5a2bac7c
     permissions:
       contents: read
       pull-requests: read
 
   main-green:
     if: github.event_name == 'pull_request'
-    uses: Xore-Inc/apiary-build/.github/workflows/reuse-main-green.yml@ea981727b4a14bc39d6234f03a90ab6699053694
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-main-green.yml@ef5d316e3a6ede428c35fe3ee53617cc5a2bac7c
     permissions:
       actions: read
       contents: read
@@ -95,7 +95,7 @@ jobs:
           python -m pytest ml-worker/tests -q
 
   images:
-    uses: Xore-Inc/apiary-build/.github/workflows/reuse-images.yml@ea981727b4a14bc39d6234f03a90ab6699053694
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-images.yml@ef5d316e3a6ede428c35fe3ee53617cc5a2bac7c
     permissions:
       contents: write
       packages: write
