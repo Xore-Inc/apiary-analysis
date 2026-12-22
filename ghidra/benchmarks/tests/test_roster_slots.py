@@ -4,6 +4,7 @@
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
-ROSTER_RUNNER = Path("/home/xore/roster_run.py")
+# The runner is an operator's own script and not part of this repository.
+ROSTER_RUNNER = Path(os.environ.get("ROSTER_RUNNER", Path.home() / "roster_run.py"))
 
 
 def load_module(path: Path, name: str):
@@ -28,13 +30,16 @@ evaluate_models = load_module(BENCHMARKS_DIR / "evaluate-models.py", "roster_eva
 
 # The current runner reads its plan while importing. Stub that operator input so
 # this test never depends on or mutates the live roster state.
-with (
-    patch("pathlib.Path.read_text", return_value='{"roster": [], "shortlist": []}'),
-    patch("pathlib.Path.mkdir"),
-):
-    roster_run = load_module(ROSTER_RUNNER, "roster_run_under_test")
+roster_run = None
+if ROSTER_RUNNER.is_file():
+    with (
+        patch("pathlib.Path.read_text", return_value='{"roster": [], "shortlist": []}'),
+        patch("pathlib.Path.mkdir"),
+    ):
+        roster_run = load_module(ROSTER_RUNNER, "roster_run_under_test")
 
 
+@unittest.skipIf(roster_run is None, f"{ROSTER_RUNNER} is not on this machine")
 class RosterRunnerSlotsTest(unittest.TestCase):
     def run_stubbed(self, slot_results, returncode=0):
         report = {"models": [{"model": "model:tag", "slots": slot_results}]}
