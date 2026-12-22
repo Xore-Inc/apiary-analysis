@@ -10,7 +10,7 @@ Documentation=file:/opt/honeypot-ghidra/models/README.md
 # The approved manifest is the pin: it carries the sessions model digest and,
 # in its runtime block, the Ollama image/version/environment this host is
 # qualified against. install-analysis-host.sh deploys it to /opt, so a
-# promotion or rollback (docs/analysis/ghidra/models/README.md, "Explicit
+# promotion or rollback (docs/ghidra/models/README.md, "Explicit
 # promotion and rollback") lands here and re-runs the corpus against the newly
 # pinned model -- the "exercise each consumer" step that promotion already asks
 # for.

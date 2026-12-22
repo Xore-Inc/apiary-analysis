@@ -5,9 +5,9 @@ round-7 score is quoted.
 
 Protected material -- must not leak into a training sample above the
 near-duplicate threshold:
-  - the 17 benchmark corpus programs' C source (analysis/ghidra/benchmarks/corpus/src/*.c)
+  - the 17 benchmark corpus programs' C source (ghidra/benchmarks/corpus/src/*.c)
   - their rubric ground_truth prose and required_groups/forbidden phrases
-    (analysis/ghidra/benchmarks/corpus/rev_cases_v2_rubric.json) -- a phrase also
+    (ghidra/benchmarks/corpus/rev_cases_v2_rubric.json) -- a phrase also
     found in --background's reference corpus is generic scoring vocabulary,
     not a leak, and is not protected (#3146)
   - the adjudicated claim pool's claim text (docs/benchmarks/claim-pools/tier-a-v1.json)
@@ -37,8 +37,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schema import Record, iter_jsonl  # noqa: E402
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
-BENCH_CORPUS_DIR = REPO_ROOT / "analysis" / "ghidra" / "benchmarks" / "corpus"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+BENCH_CORPUS_DIR = REPO_ROOT / "ghidra" / "benchmarks" / "corpus"
 CLAIM_POOL_PATH = REPO_ROOT / "docs" / "benchmarks" / "claim-pools" / "tier-a-v1.json"
 TRANSCRIPTS_DIR = REPO_ROOT / "docs" / "benchmarks" / "runs"
 
@@ -272,7 +272,7 @@ void xor_decode(unsigned char *buf, unsigned long len, unsigned char key) {
     }
 }
 """  # near-duplicate (reworded comment, identical loop) of
-# analysis/ghidra/benchmarks/corpus/src/xor_decode_loop.c
+# ghidra/benchmarks/corpus/src/xor_decode_loop.c
 
 
 def _fixture_records() -> list[Record]:

@@ -17,7 +17,7 @@ for tier in A B; do
   extra=""
   [ "$tier" = "B" ] && extra="--ghidra-cache $CACHE"
   docker exec ghidra-ollama-1 ollama stop "$TAG" >/dev/null 2>&1
-  timeout 3600 python3 analysis/ghidra/benchmarks/corpus/record_baseline.py \
+  timeout 3600 python3 ghidra/benchmarks/corpus/record_baseline.py \
     --tier "$tier" $extra --model "$TAG" --operator smoke-round7 --provenance synthetic \
     --output "$OUT/tier${tier}_smoke.json" >"$OUT/tier${tier}.log" 2>&1
   rc=$?

@@ -1,0 +1,54 @@
+# apiary-analysis
+
+The analysis side of [APIARY](https://github.com/Xore-Inc/APIARY): what happens
+to a captured file or session after a sensor recorded it. Split out of APIARY
+with its history; `APIARY-123` in a commit message means issue or pull request
+123 there.
+
+| Folder | What it is | Stack |
+|---|---|---|
+| `ghidra/` | Ghidra service, static tools (capa, FLOSS, LIEF, unpacking), Rev-Deck, the host worker, model approval and benchmarks | `ghidra` |
+| `payload-analysis/` | YARA scanner with its rules, payload deduplication | `payload-analysis` |
+| `llm-worker/` | session analysis with a local model | `llm-worker` |
+| `ml-worker/` | anomaly detection | `ml-worker` |
+| `auth-events-worker/` | sign-in events from Keycloak | `auth-events-worker` |
+| `vault-worker/` | embeddings for the knowledge search | none |
+| `llm-bench/`, `rex86-eval/` | model benchmarks | `llm-bench` |
+| `gpu-queue/`, `es-consume/` | the shared GPU queue and Elasticsearch reader; the copies beside the workers are checked against these | |
+| `feeds/`, `sigma-image/` | upstream YARA, Sigma, knowledge and reputation feeds | |
+| `github/` | publishing a sample for analysis, off by default | |
+| `stacks/` | the Swarm stacks; `stacks/llm` is the Ollama that all of them share | |
+| `pinned/` | pinned copies of files another repository owns | |
+
+Captured samples never leave the analysis host and are never run outside a
+sandbox. This repository contains none.
+
+## Working on it
+
+```
+tests/run.sh                    every test except ml-worker's
+tests/run.sh ghidra/worker      the tests below a path
+tests/run.sh ml-worker          needs ml-worker/requirements.lock installed
+ruff check . && ruff format .
+shfmt -i 2 -ci -w <script>
+scripts/python-locks.sh --write after a change to a requirements.txt
+```
+
+Needed: Python 3.15 with `pytest`, `pyyaml` and `lief`, and the requirements of
+`llm-worker`, `auth-events-worker` and `vault-worker`.
+
+## Deploying
+
+An image is built on `main` and pinned by digest in `stacks/<name>/stack.yml`
+(the workflows are those of [apiary-build](https://github.com/Xore-Inc/apiary-build)).
+Arcane deploys a stack from there; `stackctl` in APIARY drives it. The programs
+that run on the host itself are installed by `ghidra/install-analysis-host.sh`,
+`github/install-github-publisher.sh` and `feeds/install-upstream-feeds.sh` from
+a checkout of this repository.
+
+## Documentation
+
+- [Ghidra and the static tools](docs/ghidra/README.md), [their models](docs/ghidra/models/README.md), [Rev-Deck](docs/ghidra/revdeck/README.md)
+- [The analysis pipeline](docs/README.md), [YARA](docs/yara/README.md), [the GPU queue](docs/gpu-queue/README.md), [the GPU in Swarm](docs/SWARM-GPU.md)
+- LLM: [worker](docs/llm-worker/README.md), [model choice](docs/local-llm-model-evaluation.md), [benchmark](docs/llm-benchmark.md), [inference servers](docs/llm-inference-backend-comparison.md), [injection tests](docs/llm-injection-suite-record.md)
+- ML: [evaluation](docs/ml-worker-evaluation.md), [plan](docs/ml-worker-plan.md), [GPU roadmap](docs/ml-gpu-coordinated-roadmap.md)

@@ -19,7 +19,7 @@ echo "round7 clone HEAD: $(git -C "$DST" rev-parse HEAD)"
 python3 - "$DST" <<'PY'
 import json, sys
 from pathlib import Path
-d = Path(sys.argv[1]) / "analysis/ghidra/benchmarks/corpus"
+d = Path(sys.argv[1]) / "ghidra/benchmarks/corpus"
 r = json.load(open(d / "rev_cases_v2_rubric.json"))
 cases = r.get("cases", r)
 m = json.load(open(d / "manifest.json"))

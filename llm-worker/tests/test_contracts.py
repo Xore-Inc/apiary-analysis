@@ -41,14 +41,14 @@ class SanitizationTests(unittest.TestCase):
     def test_approved_session_contract_matches_effective_generated_schema(self):
         root = Path(__file__).resolve().parents[2]
         manifest = json.loads(
-            (root / "analysis/ghidra/models/approved-models.json").read_text(encoding="utf-8")
+            (root / "ghidra/models/approved-models.json").read_text(encoding="utf-8")
         )
         self.assertEqual(
             session_contract_fingerprints(),
             manifest["slots"]["sessions"]["contract"],
         )
         checked_in_schema = json.loads(
-            (root / "analysis/ghidra/models/session-schema.json").read_text(encoding="utf-8")
+            (root / "ghidra/models/session-schema.json").read_text(encoding="utf-8")
         )
         self.assertEqual(checked_in_schema, SessionAnalysis.model_json_schema())
 

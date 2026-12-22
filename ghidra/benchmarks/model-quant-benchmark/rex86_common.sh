@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # rex86_common.sh -- shared helpers for the rex86_*.sh / real_bench_run.sh
 # GPU-batch drivers in this directory. Sourced, never executed directly.
 #

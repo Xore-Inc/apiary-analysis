@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reputation feeds and lookup services (#4339 follow-up, "feeds-2").
 
-Builds on scripts/upstream-knowledge-sync.py (same versioned store
+Builds on feeds/upstream-knowledge-sync.py (same versioned store
 `DIR/upstream/<source>/<version>/`, manifests, status files, ES helpers) and
 adds two kinds of upstream source:
 

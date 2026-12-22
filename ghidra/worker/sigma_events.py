@@ -18,7 +18,7 @@ and finds the values that belong to one guest rather than to the sample (user SI
 profile folder, computer and user names) so the linter can generalise them.
 
 Stdlib only, host side: the events are built here and handed to the linter container
-as data; the matching itself is scripts/sigma_feeds.py's rule_fires, inside the
+as data; the matching itself is feeds/sigma_feeds.py's rule_fires, inside the
 apiary-sigma image. A CAPE run has no such events (its report is a different shape),
 so it is not gated and the result says so.
 """

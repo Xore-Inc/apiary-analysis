@@ -27,7 +27,7 @@
 > the Ghidra REST job's own artifacts, only the sample bytes, so nothing
 > about running it standalone duplicates work. Its own result page lives at
 > `/revdeck/{sha256}`, and the `revdeck` entry in
-> [`workbench_domain.rs`](../../../arcane/home/honeypot-dashboard/backend-service/src/workbench_domain.rs) is now
+> [`workbench_domain.rs`](https://github.com/Xore-Inc/APIARY/blob/main/arcane/home/honeypot-dashboard/backend-service/src/workbench_domain.rs) is now
 > `Available` whenever that spool is configured, closing out #78's last open
 > item.  
 > **Tracked in**: [#78](https://github.com/Xore/APIARY/issues/78)
@@ -62,8 +62,8 @@ JoeSandbox reports.
 
 ```mermaid
 flowchart TD
-    Root["APIARY/"] --> Docs["docs/analysis/ghidra/"]
-    Root --> AG["analysis/ghidra/"]
+    Root["APIARY/"] --> Docs["docs/ghidra/"]
+    Root --> AG["ghidra/"]
 
     Docs --> IP["IMPLEMENTATION_PLAN.md<br/>this file"]
 
@@ -81,8 +81,8 @@ flowchart TD
 
 This is the *target* layout. Every entry now exists. `revdeck/` and
 `ghidrassist/` no longer have their own directories under
-`analysis/ghidra/` — each only ever held a `README.md`, both since moved
-to `docs/analysis/ghidra/{revdeck,ghidrassist}/` (#670); their code
+`ghidra/` — each only ever held a `README.md`, both since moved
+to `docs/ghidra/{revdeck,ghidrassist}/` (#670); their code
 (Rev·Deck's client, the GhidrAssist plugin config) lives with the
 consumers documented in those READMEs, not as standalone trees here.
 
@@ -118,14 +118,14 @@ Three corrections against the layout this section used to show:
   against a real clone of `biniamf/ai-reverse-engineering` (see
   `revdeck/README.md`). **The standalone piece is also built** (2026-08-02,
   #78): the dashboard's `revdeck` workbench adapter
-  ([`workbench_domain.rs`](../../../arcane/home/honeypot-dashboard/backend-service/src/workbench_domain.rs)) is now a
+  ([`workbench_domain.rs`](https://github.com/Xore-Inc/APIARY/blob/main/arcane/home/honeypot-dashboard/backend-service/src/workbench_domain.rs)) is now a
   separately orchestrated, independently selectable analyzer with its own
   submission path (`REVDECK_REQUEST_DIR`, drained by `drain_revdeck()` in
   `worker/ghidra-worker.py`, independent of the Ghidra spool) and its own
   result link (`/revdeck/{sha256}`) — a different thing from Rev·Deck running
   automatically as an enrichment embedded in the `ghidra` analyzer's own
   result, and no longer `Available: false`.
-- `report/` has no `templates/` subdirectory. [`generate_report.py`](../../../analysis/ghidra/report/generate_report.py)
+- `report/` has no `templates/` subdirectory. [`generate_report.py`](../../ghidra/report/generate_report.py)
   follows [#56](https://github.com/Xore/APIARY/issues/56)'s
   `sandbox/windows/orchestrate/generate_report.py`, which doesn't use one
   either — one Python file covering both HTML and inlined CSS isn't enough
@@ -352,7 +352,7 @@ plugin.
 
 | Plugin | Purpose | Why |
 |--------|---------|-----|
-| `capa` | MITRE ATT&CK/MBC behavior tagging | Built as a `/v1/capa` endpoint on the existing `statictools` sidecar (`analysis/ghidra/statictools/`), **not** via `CapaExplorer`/Ghidra annotations — capa's own CLI runs against the raw sample directly, independent of and parallel to ssdeep/tlsh/lief. `worker/ghidra-worker.py`'s `capa_scan()` calls it fail-soft; `report/generate_report.py` and the dashboard's `ghidraCapa` card both render the result. **Known gap**: capa's default (vivisect) backend covers only x86/amd64/arm64 — no MIPS or ARM32, both common in this honeypot's IoT catch — so a real share of samples will show "not observed" for a reason unrelated to whether they have taggable behavior at all. Tracked in [#195](https://github.com/Xore/APIARY/issues/195). |
+| `capa` | MITRE ATT&CK/MBC behavior tagging | Built as a `/v1/capa` endpoint on the existing `statictools` sidecar (`ghidra/statictools/`), **not** via `CapaExplorer`/Ghidra annotations — capa's own CLI runs against the raw sample directly, independent of and parallel to ssdeep/tlsh/lief. `worker/ghidra-worker.py`'s `capa_scan()` calls it fail-soft; `report/generate_report.py` and the dashboard's `ghidraCapa` card both render the result. **Known gap**: capa's default (vivisect) backend covers only x86/amd64/arm64 — no MIPS or ARM32, both common in this honeypot's IoT catch — so a real share of samples will show "not observed" for a reason unrelated to whether they have taggable behavior at all. Tracked in [#195](https://github.com/Xore/APIARY/issues/195). |
 
 ### Decided out — each duplicates something already in the pipeline, is out of scope, or needs an analyst that isn't in this automated pipeline
 
@@ -361,7 +361,7 @@ plugin.
 | `CapaExplorer` | Import capa results into Ghidra as annotations | Superseded by the direct integration above: capa runs standalone against the raw sample in the statictools sidecar and its output reaches the analyst through the report/dashboard, not a Ghidra GUI session. Nothing needs importing back into Ghidra when no analyst is sitting in one. |
 | `py-findcrypt-ghidra` | Crypto constant detection | Already replaced before Phase 4 was ever scoped: `findcrypt.py` was deleted in [#136](https://github.com/Xore/APIARY/issues/136), superseded by `scan_crypto()` in `worker/ghidra-worker.py`. Re-adding it here would reintroduce the three bugs that deletion's commit message records. |
 | `ghidra_scripts` (Allsafe) | Malware-specific scripts (MIPS, ARM, packing detection) | No capability named here beyond "malware scripts" — capa's behavior tags (packing detection is a capa rule category) and `scan_crypto()` already cover the concrete overlap. Nothing distinct enough to justify a third-party headless script bundle with no test coverage. |
-| `ghidra_scripts` (0x6d696368) | RC4 decrypter, YARA search, stack string decoder | The YARA search here duplicates the dedicated, hardened YARA pipeline (`analysis/yara/`, today `arcane/home/honeypot-payload-analysis/analysis/yara/`) for the same reason #85 decided `yara-python` out. RC4 decryption and stack strings are real capabilities, but narrow enough to belong with `floss` (#85, still pending its own sandboxing decision) rather than a second, less-maintained script bundle. |
+| `ghidra_scripts` (0x6d696368) | RC4 decrypter, YARA search, stack string decoder | The YARA search here duplicates the dedicated, hardened YARA pipeline (`payload-analysis/yara/`, today `payload-analysis/yara/`) for the same reason #85 decided `yara-python` out. RC4 decryption and stack strings are real capabilities, but narrow enough to belong with `floss` (#85, still pending its own sandboxing decision) rather than a second, less-maintained script bundle. |
 | `ghidra_scripts` (0xdea) | Vuln research: memcpy pattern, format string, ROP gadgets | Out of scope, not just low priority: this pipeline triages what a sample *does*, not whether it has exploitable bugs. |
 | `ghidra_bridge` | Python 3 bridge for external orchestration scripts | Nothing here needs live Python-to-Ghidra orchestration — the REST backend (`biniamfd/ghidra-headless-rest`, phase 1) already is the orchestration boundary; `ghidra_bridge` would be a second, overlapping one. |
 | `GhidraAAS` (Cisco Talos) | REST API wrapper for Ghidra | Duplicates the REST backend already deployed and verified against a live container (`biniamfd/ghidra-headless-rest:1.2.1`, phase 1). Swapping backends now means re-verifying the entire contract this worker was built and tested against, for no new capability. |
@@ -378,8 +378,8 @@ plugin.
 
 ## Phase 5 — Report Generation ✅ Built (2026-08-01, #78)
 
-Built as [`report/generate_report.py`](../../../analysis/ghidra/report/generate_report.py), reusing the
-shape of [`sandbox/windows/orchestrate/generate_report.py`](../../../sandbox/windows/orchestrate/generate_report.py)
+Built as [`report/generate_report.py`](../../ghidra/report/generate_report.py), reusing the
+shape of [`sandbox/windows/orchestrate/generate_report.py`](https://github.com/Xore-Inc/APIARY/blob/main/sandbox/windows/orchestrate/generate_report.py)
 (#56) rather than inventing a second reporting style: offline, one escaping
 chokepoint (`esc()`), missing artifacts degrade to "not observed" instead of
 raising. `worker/ghidra-worker.py`'s `generate_report()` wrapper calls it
@@ -430,7 +430,7 @@ contract that issue #101 disproved against the real
 The actual, deployed architecture is a host-based spool, not CI: the
 dashboard (unprivileged, no credentials, no outbound calls) writes a
 `.request` marker file into `GHIDRA_REQUEST_DIR`, and
-[`worker/ghidra-worker.py`](../../../analysis/ghidra/worker/ghidra-worker.py) — running under the
+[`worker/ghidra-worker.py`](../../ghidra/worker/ghidra-worker.py) — running under the
 `honeypot-ghidra-worker.path`/`.service` systemd units on the homeserver —
 drains the spool and talks to the real Ghidra REST service. See
 `DASHBOARD_INTEGRATION_PLAN.md` for the dashboard side and
@@ -468,7 +468,7 @@ See Phase 4 above for the reasoning behind each decision.
 
 > **`ssdeep`/`tlsh`, `lief` and `capa` are built** (`capa` 2026-08-01, #78; the
 > other two 2026-08-01, [#138](https://github.com/Xore/APIARY/issues/138)):
-> the same loopback-only sidecar, `analysis/ghidra/statictools/`, run alongside
+> the same loopback-only sidecar, `ghidra/statictools/`, run alongside
 > `ghidra`/`ollama` by `docker-compose.ghidra.yml`. The worker calls it after
 > collection via `fuzzy_hash()`/`lief_parse()`/`capa_scan()` and writes
 > `fuzzy_hashes`/`lief`/`capa` onto the result, fail-soft like `ai_triage`.
@@ -495,14 +495,14 @@ trusted, so the burden of proof was on inclusion, not exclusion.
 
 | Tool | Would have added | Why it's out |
 |------|-------------------|---------------|
-| `yara-python` | YARA rule matching | The stack already runs a dedicated, hardened YARA pipeline: `analysis/yara/` (today `arcane/home/honeypot-payload-analysis/analysis/yara/`) + the `hp-yara-scanner` service, with the dashboard half now being the Rust backend's ES importer over the scanner's results (`backend-service/src/es_importer.rs`, `yara-analysis-v1`), vendored/pinned corpus ([#73](https://github.com/Xore/APIARY/issues/73)/[#106](https://github.com/Xore/APIARY/issues/106)), `network_mode: none`, `read_only: true`, rules baked in at build. Wrapping `yara-python` inside a Ghidra script would be a second, less-hardened YARA execution path with no scanning capability the existing one lacks. Not merely redundant with Ghidra — redundant with a more hardened system that already ships. |
+| `yara-python` | YARA rule matching | The stack already runs a dedicated, hardened YARA pipeline: `payload-analysis/yara/` (today `payload-analysis/yara/`) + the `hp-yara-scanner` service, with the dashboard half now being the Rust backend's ES importer over the scanner's results (`backend-service/src/es_importer.rs`, `yara-analysis-v1`), vendored/pinned corpus ([#73](https://github.com/Xore/APIARY/issues/73)/[#106](https://github.com/Xore/APIARY/issues/106)), `network_mode: none`, `read_only: true`, rules baked in at build. Wrapping `yara-python` inside a Ghidra script would be a second, less-hardened YARA execution path with no scanning capability the existing one lacks. Not merely redundant with Ghidra — redundant with a more hardened system that already ships. |
 | `pefile` | PE parsing | Fully subsumed by `lief` above; two PE parsers to pin and trust is worse than one. |
 | `binwalk` | Firmware/packed binary unpacking | Ghidra's own loaders plus `lief` already cover the formats this pipeline is in scope for; no sample so far has needed firmware unpacking. |
 | `radare2` | Cross-check disassembly, scripting | Duplicates the disassembler this whole pipeline is built on. A second disassembler to pin and trust, with no capability Ghidra lacks. |
 | `exiftool` | File metadata extraction | Ghidra and `lief` already surface what matters for triage; standalone metadata extraction earns its keep on document-format malware, which is not this pipeline's samples today. |
 | `strings2` | Deeper string extraction | Superseded by `floss` (see above); listing both was the original table conflating an old tool with the one that replaced it. |
 
-Earlier revisions of this file ended with "See `analysis/ghidra/scripts/` for
+Earlier revisions of this file ended with "See `ghidra/scripts/` for
 implementations integrating these." There are none. That directory now holds
 only `export_imports.py`, unused by anything (see the "Architecture" section
 above); the other four postScripts it once held (`call_graph.py`,

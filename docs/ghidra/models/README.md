@@ -39,11 +39,11 @@ Keep verbose replies outside the repository in an operator-only directory with b
 
 ```sh
 install -d -m 0700 "$HOME/model-qualification"
-python3 analysis/ghidra/benchmarks/evaluate-models.py \
-  --manifest analysis/ghidra/models/approved-models.json \
+python3 ghidra/benchmarks/evaluate-models.py \
+  --manifest ghidra/models/approved-models.json \
   --output "$HOME/model-qualification/issue-158-v2.json"
-python3 analysis/ghidra/models/model-governance.py verify-report \
-  --manifest analysis/ghidra/models/approved-models.json \
+python3 ghidra/models/model-governance.py verify-report \
+  --manifest ghidra/models/approved-models.json \
   --report "$HOME/model-qualification/issue-158-v2.json"
 sha256sum "$HOME/model-qualification/issue-158-v2.json"
 ```
@@ -57,11 +57,11 @@ For a candidate model, copy the manifest to a candidate file and edit the candid
 Promotion requires the literal acknowledgement, a reviewed candidate manifest, the exact verbose report, an approval date, and a durable decision-record reference. It verifies all independent gates, derives the report hash itself, and replaces the manifest and generated approval record as one rollback-safe transaction:
 
 ```sh
-python3 analysis/ghidra/models/model-governance.py promote \
+python3 ghidra/models/model-governance.py promote \
   --candidate-manifest /secure/operator/candidate.json \
   --report "$HOME/model-qualification/issue-158-v2.json" \
-  --manifest analysis/ghidra/models/approved-models.json \
-  --record docs/analysis/ghidra/models/approval-record.md \
+  --manifest ghidra/models/approved-models.json \
+  --record docs/ghidra/models/approval-record.md \
   --backup-dir "$HOME/model-qualification/backups" \
   --approval-date 2026-08-01 \
   --decision-record 'GitHub issue #158 comment and PR review' \
@@ -73,9 +73,9 @@ Commit the manifest and approval record together. Do not commit verbose model re
 Rollback selects a specific backup ID—never "latest"—validates its manifest, preserves the current pair as another restorable backup, and atomically restores both files:
 
 ```sh
-python3 analysis/ghidra/models/model-governance.py rollback \
-  --manifest analysis/ghidra/models/approved-models.json \
-  --record docs/analysis/ghidra/models/approval-record.md \
+python3 ghidra/models/model-governance.py rollback \
+  --manifest ghidra/models/approved-models.json \
+  --record docs/ghidra/models/approval-record.md \
   --backup-dir "$HOME/model-qualification/backups" \
   --backup-id 20260801T120000Z \
   --approve ROLLBACK
@@ -83,4 +83,4 @@ python3 analysis/ghidra/models/model-governance.py rollback \
 
 After promotion or rollback, deploy the two reviewed files, run `check-runtime` without `--warn-only`, and exercise each consumer. Rev·Deck's upstream client does not expose all generation controls; the manifest records those fields as upstream-controlled instead of pretending they are fixed. Its qualification request remains fully fixed and reproducible.
 
-Deploying also drops the manifest and the synthetic-canary overlay under `/opt/honeypot-ghidra/models/`, which `honeypot-llm-injection-suite.path` watches. So a promotion or rollback re-runs the behavioral prompt-injection corpus (#3334) against the newly pinned model without anyone remembering to ask, alongside the weekly run that catches decay on a host nobody touched. That corpus is the `sessions`-slot consumer of this manifest; see [`llm-injection-suite-record.md`](../../../llm-injection-suite-record.md).
+Deploying also drops the manifest and the synthetic-canary overlay under `/opt/honeypot-ghidra/models/`, which `honeypot-llm-injection-suite.path` watches. So a promotion or rollback re-runs the behavioral prompt-injection corpus (#3334) against the newly pinned model without anyone remembering to ask, alongside the weekly run that catches decay on a host nobody touched. That corpus is the `sessions`-slot consumer of this manifest; see [`llm-injection-suite-record.md`](../../llm-injection-suite-record.md).

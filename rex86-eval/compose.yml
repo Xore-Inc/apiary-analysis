@@ -1,5 +1,5 @@
 # rex86-eval -- the evaluation container every script in
-# analysis/ghidra/benchmarks/model-quant-benchmark/ drives.
+# ghidra/benchmarks/model-quant-benchmark/ drives.
 #
 # #847: this stack was built on the homeserver by hand and is not in version
 # control, so when the box was rebuilt every rex86_*.sh script became inert --

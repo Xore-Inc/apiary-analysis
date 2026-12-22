@@ -8,7 +8,7 @@ different reasoning task. This module produces that second representation for
 the same binaries so the two can be compared with the question set and the
 rubric held fixed.
 
-It drives the **existing** headless service in analysis/ghidra/service/ -- the
+It drives the **existing** headless service in ghidra/service/ -- the
 same container and the same post-scripts production uses. A second Ghidra
 integration written for the benchmark would measure a path nobody runs.
 

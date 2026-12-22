@@ -5,8 +5,8 @@ condition naming a selection that does not exist, a medium-severity validator
 finding, a d3fend tag). Needs pySigma: it skips without it, and runs in full
 inside the apiary-sigma image, where the drainer runs the linter:
 
-  docker run --rm --network none -v "$PWD/analysis/ghidra/worker:/w:ro" -v "$PWD/scripts/sigma_feeds.py:/opt/sigma_feeds.py:ro" \\
-    -v "$PWD/scripts/upstream-rule-feeds.py:/opt/upstream-rule-feeds.py:ro" \\
+  docker run --rm --network none -v "$PWD/ghidra/worker:/w:ro" -v "$PWD/feeds/sigma_feeds.py:/opt/sigma_feeds.py:ro" \\
+    -v "$PWD/feeds/upstream-rule-feeds.py:/opt/upstream-rule-feeds.py:ro" \\
     --entrypoint python3 "$(cat /usr/local/libexec/apiary-feeds/sigma-image)" -I /w/tests/test_sigma_lint.py
 
 (The two scripts are mounted into /opt as report_llm.lint() does.)

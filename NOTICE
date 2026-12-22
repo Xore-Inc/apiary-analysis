@@ -1,0 +1,12 @@
+APIARY analysis
+Copyright 2026 The APIARY authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The YARA rules under payload-analysis/yara/rules/upstream/ come from other
+projects and keep their own licences, named in each file and in
+payload-analysis/yara/rules/upstream.lock.
+
+Programs the images fetch when they are built (Ghidra, capa, FLOSS, Rev-Deck
+and others) are not stored here. Each keeps its own licence; the Dockerfiles
+name the exact release.

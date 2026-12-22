@@ -29,7 +29,7 @@ line, and nothing in this repository contains it.
   | `Sentinel-R3-Q8_0.gguf` | — | 26.63 GiB | `527018e91b8b041b…` |
 
   These confirm the roster's own estimates at
-  `analysis/ghidra/benchmarks/corpus/models_round7.txt:35-37` (~16GB / ~19GB /
+  `ghidra/benchmarks/corpus/models_round7.txt:35-37` (~16GB / ~19GB /
   ~29GB).
 
 - A 1 MiB ranged GET of the Q4_K_M blob returned **HTTP 206**,
@@ -41,7 +41,7 @@ claimed. `model_info` returning a file list only proves the *metadata* endpoint
 answers; a gated repo can list files and still reject every byte of the blob.
 HTTP 206 with GGUF magic proves the token authorizes the **weight download**,
 which is the gate the roster comment at
-`analysis/ghidra/benchmarks/corpus/models_round7.txt:37-40` was actually worried
+`ghidra/benchmarks/corpus/models_round7.txt:37-40` was actually worried
 about.
 
 ## 2. Why the pull did not happen here
@@ -50,9 +50,9 @@ about.
 command from the issue does not apply. Weights land in an Ollama blob store,
 and the repo names that store in two places:
 
-- `analysis/ghidra/benchmarks/corpus/preseed_ollama_config_blob.sh:28` —
+- `ghidra/benchmarks/corpus/preseed_ollama_config_blob.sh:28` —
   `OLLAMA_BLOB_DIR=/var/lib/docker/volumes/ghidra_ollama_models/_data/models/blobs`
-- `analysis/ghidra/benchmarks/corpus/sweep_extra.sh:240` —
+- `ghidra/benchmarks/corpus/sweep_extra.sh:240` —
   `docker exec ghidra-ollama-1 ollama pull "$TAG"`
 
 So the pull target is the `ghidra_ollama_models` Docker volume on the benchmark
@@ -103,18 +103,18 @@ RTX 4000 Ada. None can run here.
 
 ```bash
 printf '%s\n' 'hf.co/glyphsoftware/sentinel-r3-gguf:q4_k_m' \
-  | bash analysis/ghidra/benchmarks/corpus/preseed_ollama_config_blob.sh
+  | bash ghidra/benchmarks/corpus/preseed_ollama_config_blob.sh
 HF_TOKEN=… docker exec ghidra-ollama-1 ollama pull \
   hf.co/glyphsoftware/sentinel-r3-gguf:q4_k_m
 ```
 
 **Tier A zero-token smoke** — the existing harness, unmodified, per
-`analysis/ghidra/benchmarks/corpus/round7_smoke.sh:19-21`:
+`ghidra/benchmarks/corpus/round7_smoke.sh:19-21`:
 
 ```bash
 TAG=hf.co/glyphsoftware/sentinel-r3-gguf:q4_k_m \
   BASE=/var/benchmarks REPO=/var/benchmarks/APIARY-round7 \
-  bash analysis/ghidra/benchmarks/corpus/round7_smoke.sh
+  bash ghidra/benchmarks/corpus/round7_smoke.sh
 ```
 
 The harness reads its model from `$TAG` and already stops the tag before and
@@ -122,7 +122,7 @@ after each tier, so the run is cold. Note the smoke sweeps tier A *and* tier B;
 tier B additionally needs the 17-entry cache from `round7_cache.sh`.
 
 **Cold scoring on the #3087 driver** —
-`analysis/ghidra/benchmarks/corpus/round7_coldrun.sh` (its own header reads
+`ghidra/benchmarks/corpus/round7_coldrun.sh` (its own header reads
 `#3079 / #3087`):
 
 ```bash
@@ -130,7 +130,7 @@ LIST=/var/benchmarks/sentinel-only.txt \
   BASE=/var/benchmarks/round7-sentinel \
   REPO=/var/benchmarks/APIARY-round7 \
   GHIDRA_CACHE=/var/benchmarks/tierb-cache-round7 \
-  bash analysis/ghidra/benchmarks/corpus/sweep_extra.sh
+  bash ghidra/benchmarks/corpus/sweep_extra.sh
 ```
 
 Driving `sweep_extra.sh` directly with a one-tag list is what #3163 asks for
@@ -140,7 +140,7 @@ abort rather than run on the wrong vintage, a missing cache, or a busy card.
 
 **Hardware required:** an NVIDIA RTX 4000 Ada Generation, 20475 MiB VRAM,
 compute capability 8.9, driver 595.84 — the host pinned in
-`analysis/ghidra/models/approved-models.json` under `approved_host`, and the
+`ghidra/models/approved-models.json` under `approved_host`, and the
 card every other row of the matrix was measured on. Q4_K_M at 15.41 GiB fits
 20475 MiB at `CONTEXT 32768`; Q8_0 at 26.63 GiB does not, which is why the
 roster pins Q4_K_M.

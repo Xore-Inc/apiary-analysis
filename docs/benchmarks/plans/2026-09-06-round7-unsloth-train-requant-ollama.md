@@ -6,7 +6,7 @@
 
 > **Plan of record, written 2026-09-06 (epic #3079) — its §0 already folds in later
 > changes; the rest is as-planned, not as-shipped.** The batch leg shipped as
-> `analysis/ghidra/training/` (`train.py`, `export_to_ollama.sh`, `compose.yaml`,
+> `ghidra/training/` (`train.py`, `export_to_ollama.sh`, `compose.yaml`,
 > `TOOLCHAIN.md`); the interactive half shipped as the Arcane `unsloth` stack
 > rather than an installer (#3092). `TOOLCHAIN.md`'s "no smoke test yet" still
 > stands — nothing in this plan has been exercised end to end.
@@ -29,7 +29,7 @@ calibration-set hashes, decontamination reports.
 
 The operator folded the #1947 cold re-run into round 7 instead of letting it
 spend 2–4 GPU-days on the saturated 14-case pin. Done the same day, all of it
-committed as `analysis/ghidra/benchmarks/corpus/round7_*.sh` and recorded in
+committed as `ghidra/benchmarks/corpus/round7_*.sh` and recorded in
 `/mnt-1/benchmarks/STATE-2026-09-06-round7-fold.md`:
 
 | step | result |
@@ -383,7 +383,7 @@ CPT over 100 M tokens is a day-scale job.
   `uv pip install "unsloth==2026.9.2" vllm --torch-backend=auto` (2026.9.2 is the
   PyPI release of 2026-09-02; the `v0.1.80x-beta` GitHub releases are Unsloth
   Studio, a different product) and record every resolved version in
-  `analysis/ghidra/training/TOOLCHAIN.md`.
+  `ghidra/training/TOOLCHAIN.md`.
 - **GPU wiring.** `device_ids: ["GPU-18a00c7e-670a-c305-a2aa-20e3a71917a3"]`
   exactly as `docker-compose.ghidra.gpu.yml` does — never `--gpus all` (#1539).
   `--ipc=host --ulimit memlock=-1`. No docker socket, no `/var/dockge`, no
@@ -487,7 +487,7 @@ ssh homeserver 'bash /mnt-1/benchmarks/round7_launch.sh'
 #   /mnt-1/training/corpus-v1/   /mnt-1/training/calib/   /mnt-1/training/runs/<run>/
 #   /mnt-1/training/pools/train-v1.json      /mnt-1/hf-cache/
 # operational copies of every script live beside the benchmark ones in /mnt-1/benchmarks/
-# and are committed under analysis/ghidra/training/ and analysis/ghidra/benchmarks/corpus/
+# and are committed under ghidra/training/ and ghidra/benchmarks/corpus/
 
 # export one run to Ollama (owner #3080)
 ssh homeserver 'bash /mnt-1/training/export_to_ollama.sh /mnt-1/training/runs/<run> <tag> Q8_0 Q4_K_M IQ4_XS'
@@ -515,7 +515,7 @@ subagent (`issue-3080-coder`, `issue-3082-corpus`, …), never shared.
 ```bash
 grit gc                                                # session start: clear expired locks
 grit status                                            # who holds what
-grit symbols --file 'analysis/ghidra/benchmarks/corpus/*'   # or analysis/ghidra/training/*
+grit symbols --file 'ghidra/benchmarks/corpus/*'   # or ghidra/training/*
 grit plan  -a issue-<N>-coder -i "<intent>"            # search + dependencies BEFORE claiming
 grit claim -a issue-<N>-coder -i "<intent>" <file>::<symbol> [<file>::<symbol> …]
 #   --with-deps  read-locks callees        --queue  wait on a contested symbol

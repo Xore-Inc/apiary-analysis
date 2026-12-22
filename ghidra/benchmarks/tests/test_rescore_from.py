@@ -561,7 +561,7 @@ class ScorerGitShaTest(unittest.TestCase):
 
     def test_a_dirty_tree_is_marked(self):
         sha = self._with_fake_git(
-            (0, "a" * 40 + "\n"), (0, " M analysis/ghidra/benchmarks/evaluate-models.py\n")
+            (0, "a" * 40 + "\n"), (0, " M ghidra/benchmarks/evaluate-models.py\n")
         )
         self.assertEqual(sha, "a" * 40 + "-dirty")
 

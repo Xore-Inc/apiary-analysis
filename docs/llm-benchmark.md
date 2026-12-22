@@ -8,10 +8,10 @@ widened round (2026-12-02) and supersedes their numbers and
 recommendations.** Phase 3 (switching models) waits for Xore's decision.
 **No production model has been changed.**
 
-Code: [`analysis/llm-bench/`](../analysis/llm-bench/). Serving stack: the swarm
-stack [`swarm/stacks/llm-bench`](../swarm/stacks/llm-bench/README.md) (since #3587,
-scaled to 0 outside a run; `analysis/llm-bench/compose.yml` is its legacy rollback).
-Tests: `python analysis/llm-bench/tests/test_llmbench.py` (CI runs it).
+Code: [`llm-bench/`](../llm-bench/). Serving stack: the swarm
+stack [`stacks/llm-bench`](../stacks/llm-bench/README.md) (since #3587,
+scaled to 0 outside a run; `llm-bench/compose.yml` is its legacy rollback).
+Tests: `python llm-bench/tests/test_llmbench.py` (CI runs it).
 
 ## 1. Inventory: every LLM call in APIARY
 
@@ -153,9 +153,9 @@ largest context reached, and GPU-only vs offloaded (Ollama `size_vram`/`size`).
 
 ```sh
 # on the homeserver, from a checkout of this repository. First pause llm and
-# ghidra and scale the llm-bench stack to 1 (swarm/stacks/llm-bench/README.md);
+# ghidra and scale the llm-bench stack to 1 (stacks/llm-bench/README.md);
 # the harness defaults to its relay, http://127.0.0.1:11436.
-cd analysis/llm-bench
+cd llm-bench
 # build (read-only ES user apiary-llm-bench, ops/elasticsearch/security.json);
 # One curl container per request on the apiary-es overlay (#4892: the shim and
 # its host-reachable bridge address are retired, so LLMBENCH_ES_DIRECT only
@@ -614,9 +614,9 @@ document only after the host's `yara` compiled it, it matched the sample
 Sigma generation needs sandbox telemetry and a linter: it is the run report's
 `sandbox-report-sigma` job (#4146, same model, the run's evidence instead of
 Ghidra's, every rule linted in the apiary-sigma image before it is offered;
-see `docs/analysis/gpu-queue/README.md`).
+see `docs/gpu-queue/README.md`).
 
-**Governance.** `analysis/ghidra/models/approved-models.json` now names the
+**Governance.** `ghidra/models/approved-models.json` now names the
 new artifacts for the `sessions` and `revdeck` slots, with
 `docs/benchmarks/llm-bench-4245/round2-summaries.json` as their archived
 report. Its `runtime` block (Ollama 0.34.4) and the old harness's gates
@@ -716,7 +716,7 @@ interesting as a cheap pre-filter, not as a replacement.
 
 `ca076102fad87da50fd422d479fd2c8f0ed5ec8466b6d4282a36c99b236b7354` was
 labelled a game executable by Rev·Deck. It is now a fixed regression case in
-the Rev·Deck suite (`REGRESSION_CASES` in `analysis/llm-bench/llmbench/suites/revdeck.py`):
+the Rev·Deck suite (`REGRESSION_CASES` in `llm-bench/llmbench/suites/revdeck.py`):
 always included, and passed only when the verdict says ransomware or worm and
 states the kill-switch domain, SMB/MS17-010 propagation, the encryption
 routine and the ransom note.
@@ -851,7 +851,7 @@ recommended next steps on one sample (1 of 3 instead of 3 of 3) and
 recommended none on another; verdicts, facts and tool validity are unchanged.
 The live Rev·Deck run after the switch is the deciding check; rollback is the
 previous pin (`ollama/ollama:0.40.16@sha256:910d0d81...`) and a deploy of the
-`llm` stack. The legacy rollback Ollama in `analysis/ghidra/docker-compose.ghidra.yml`
+`llm` stack. The legacy rollback Ollama in `ghidra/docker-compose.ghidra.yml`
 moved to 0.40.24 (the derived base image) on 2026-12-18 under #3923: the live models
 CyberBuddy-CyberOps-9B and qwen3:14b ran the same eight ghidra-v3 cases on a one-off
 0.40.21 and a one-off 0.40.24 with the live model store mounted read-only; quality 99.7 and

@@ -6,9 +6,9 @@ Rev·Deck is a local AI-assisted reverse engineering workstation that pairs
 the Ghidra headless REST service with an LLM copilot.
 
 **Since #4974 (2026-12):** Rev·Deck is the `revdeck` service of the swarm
-stack `ghidra` ([`swarm/stacks/ghidra`](../../../../swarm/stacks/ghidra/README.md)).
+stack `ghidra` ([`stacks/ghidra`](../../../stacks/ghidra/README.md)).
 CI builds `ghcr.io/xore-inc/honeypot-revdeck` from
-`analysis/ghidra/revdeck-proxyfix/Dockerfile`: the upstream commit pinned as
+`ghidra/revdeck-proxyfix/Dockerfile`: the upstream commit pinned as
 `REVDECK_REF`, the fleet's Python base, and the ProxyFix shim and preset
 prompts baked in (no bind mounts, no hand-cloned checkout). The stack uses the
 model through the `llm` stack (`API_BASE=http://ollama:11434/v1`), with the
@@ -27,7 +27,7 @@ upstream `main` instead of adopting the rest of the fork. Rollback to the
 last known-good pre-#1165 image, if ever needed:
 
 ```bash
-cd analysis/ghidra
+cd ghidra
 docker tag ghidra-revdeck:backup-pre-pr1-20260810 ghidra-revdeck:latest
 docker compose -f docker-compose.ghidra.yml up -d --no-build revdeck
 ```
@@ -44,8 +44,8 @@ re-clone of upstream `main` doesn't silently lose it.
 
 ## Setup
 
-Rev·Deck is on by default (#4078). `analysis/ghidra/install-analysis-host.sh`
-clones the upstream source into `analysis/ghidra/revdeck/ai-reverse-engineering`
+Rev·Deck is on by default (#4078). `ghidra/install-analysis-host.sh`
+clones the upstream source into `ghidra/revdeck/ai-reverse-engineering`
 at the commit pinned in its `REVDECK_REF` and builds the `revdeck` service
 from it. Re-running the installer keeps that checkout at the pin and refuses
 a checkout with local changes.
@@ -54,8 +54,8 @@ To do it by hand, check out the same commit:
 
 ```bash
 git clone https://github.com/biniamf/ai-reverse-engineering \
-    analysis/ghidra/revdeck/ai-reverse-engineering
-git -C analysis/ghidra/revdeck/ai-reverse-engineering checkout --detach 741520f4756f0e0758eba0faa0cd12a58220deca
+    ghidra/revdeck/ai-reverse-engineering
+git -C ghidra/revdeck/ai-reverse-engineering checkout --detach 741520f4756f0e0758eba0faa0cd12a58220deca
 ```
 
 The upstream `.env.example` is not needed: the compose file sets the
@@ -90,7 +90,7 @@ Option 2 is illustrative only: the compose file hard-pins `API_BASE` to the
 ## Start the full stack
 
 ```bash
-cd analysis/ghidra
+cd ghidra
 docker compose -f docker-compose.ghidra.yml up -d revdeck
 
 # Pull the shared analysis model into the Ollama volume. The analysis-host
@@ -172,7 +172,7 @@ the disproven Ghidra REST contract
 [#101](https://github.com/Xore/APIARY/issues/101) under
 [#107](https://github.com/Xore/APIARY/issues/107) without ever having
 run against a live container. See the comment block above `REVDECK_API_BASE`
-in [`worker/ghidra-worker.py`](../../../../analysis/ghidra/worker/ghidra-worker.py) for the full
+in [`worker/ghidra-worker.py`](../../../ghidra/worker/ghidra-worker.py) for the full
 contract, including why `analyze_as_raw=true` is always sent.
 
 **On by default (#4078).** `REVDECK_API_BASE` defaults to
@@ -211,7 +211,7 @@ for `attack_surface_triage`, `vulnerability_hypothesis`, or any deeper dive a
 particular sample warrants.
 
 The local default comes from the task-specific
-[model evaluation](../../../local-llm-model-evaluation.md). It was
+[model evaluation](../../local-llm-model-evaluation.md). It was
 `qwen2.5-coder:7b-instruct-q4_K_M` — which tied for the highest Rev·Deck score,
 passed the x86 intent case, and does not depend on the thinking-control field
 that the current upstream Rev·Deck client does not send. The #568 re-evaluation

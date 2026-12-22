@@ -1,5 +1,5 @@
-# Vendored upstream YARA corpus. Written by analysis/yara/sync-yara.sh,
-# enforced by scripts/check-yara-corpus.sh. analysis/yara/rules/upstream/ must
+# Vendored upstream YARA corpus. Written by payload-analysis/yara/sync-yara.sh,
+# enforced by payload-analysis/yara/check-corpus.sh. payload-analysis/yara/rules/upstream/ must
 # stay byte-identical to yara-rules/ at this commit, minus any file dropped for
 # failing to compile or redefining a rule name (see files= vs upstream_files=).
 repository=https://github.com/Xore/Honeypot

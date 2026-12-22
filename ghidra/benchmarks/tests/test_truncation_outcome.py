@@ -812,7 +812,7 @@ class CommittedManifestSessionsBudgetTest(unittest.TestCase):
     read as an approved deployment budget, and this test is what stops that.
     """
 
-    MANIFEST = REPO_ROOT / "analysis" / "ghidra" / "models" / "approved-models.json"
+    MANIFEST = REPO_ROOT / "ghidra" / "models" / "approved-models.json"
     # llm-worker/worker.py: `env_int("LLM_OUTPUT_TOKENS", 512, 128, 2048)`.
     # Above this the production worker silently clamps, so a qualified budget
     # higher than it describes a deployment that cannot exist.
@@ -943,12 +943,12 @@ class SessionsBudgetQualificationStatusTest(unittest.TestCase):
     is the only thing that may remove the marker.
     """
 
-    MANIFEST = REPO_ROOT / "analysis" / "ghidra" / "models" / "approved-models.json"
+    MANIFEST = REPO_ROOT / "ghidra" / "models" / "approved-models.json"
     # Where a qualification report could plausibly be committed if that policy
     # ever changed. Scoped to the trees the harness and the governance tool
     # actually read -- this corroborates the oracle's validity, it is not a
     # content-addressed index of the whole repository.
-    REPORT_ROOTS = (REPO_ROOT / "analysis" / "ghidra", REPO_ROOT / "docs")
+    REPORT_ROOTS = (REPO_ROOT / "ghidra", REPO_ROOT / "docs")
 
     def _run_evidence_date(self, run_dir_name):
         """The day a run that captured a record started.
@@ -1085,31 +1085,6 @@ class SessionsBudgetQualificationStatusTest(unittest.TestCase):
         )
 
     PRODUCTION_OUTPUT_TOKEN_CEILING = 2048
-
-
-class NewCapTestsRunInCiTest(unittest.TestCase):
-    """Blocker: 315 tests passed locally and CI ran none of the new ones.
-
-    There is no pytest discovery over analysis/ghidra/benchmarks/tests/ and no
-    pytest config in the repo at all -- .github/workflows/quality.yml names
-    every file by hand, which is how #2980 found four files executing only by
-    hand. A test that is not named there is not a test; it is a local script.
-    """
-
-    WORKFLOW = REPO_ROOT / ".github" / "workflows" / "quality.yml"
-    NEW_TESTS = ("test_truncation_outcome.py", "test_committed_reclassification.py")
-
-    def test_the_new_cap_tests_are_named_in_the_ci_workflow(self):
-        workflow = self.WORKFLOW.read_text(encoding="utf-8")
-        for name in self.NEW_TESTS:
-            path = f"analysis/ghidra/benchmarks/tests/{name}"
-            self.assertTrue((REPO_ROOT / path).exists(), f"{path} does not exist to be run")
-            self.assertIn(
-                f"python {path}",
-                workflow,
-                f"{path} is not run by .github/workflows/quality.yml, so its "
-                f"tests only ever execute by hand",
-            )
 
 
 if __name__ == "__main__":

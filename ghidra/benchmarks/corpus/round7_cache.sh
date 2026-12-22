@@ -19,6 +19,6 @@ docker exec ghidra-ghidra-1 grep ^application.version /opt/ghidra/Ghidra/applica
   echo "ABORT: $CORPUS has no manifest.json -- run round7_build_corpus.sh first"; exit 1
 }
 cd "$REPO"
-PYTHONDONTWRITEBYTECODE=1 python3 analysis/ghidra/benchmarks/ghidra_cache.py \
+PYTHONDONTWRITEBYTECODE=1 python3 ghidra/benchmarks/ghidra_cache.py \
   --corpus "$CORPUS" --cache "$CACHE" --service http://127.0.0.1:9090 2>&1 | tail -25
 echo "cache entries: $(ls "$CACHE"/*.json | grep -vc index.json)"

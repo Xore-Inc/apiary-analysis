@@ -2,7 +2,7 @@
 """Networkless, non-executing YARA scanner for hash-addressed captures.
 
 Rules (#4339): the activated upstream feed set when there is one, the image's
-own rules otherwise. scripts/upstream-rule-feeds.py builds a release (YARA-Forge,
+own rules otherwise. feeds/upstream-rule-feeds.py builds a release (YARA-Forge,
 Elastic, signature-base, ReversingLabs, the image's rules and apiary/custom,
 each in its own namespace), compiles it with this image's yara, false-positive
 tests it, and switches <feed dir>/current atomically. The scanner resolves

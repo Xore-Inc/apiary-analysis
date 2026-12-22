@@ -43,7 +43,7 @@ python3 decontaminate.py s3_manifest.jsonl s5_manifest.jsonl ... --out decontami
 `decontamination-fixture-report.json` (committed, in this directory) is the
 proof the acceptance criteria ask for: a tiny synthetic fixture -- two clean
 records and one record deliberately reworded from
-`analysis/ghidra/benchmarks/corpus/src/xor_decode_loop.c` -- run through the
+`ghidra/benchmarks/corpus/src/xor_decode_loop.c` -- run through the
 exact same `scan_samples`/`build_report` code path production uses. It
 **fails on purpose** (`"pass": false`, one hit on the contaminated record)
 to prove the detector has teeth; it is not the round's real decontamination

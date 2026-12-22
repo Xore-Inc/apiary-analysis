@@ -36,7 +36,7 @@ import unittest
 from pathlib import Path
 
 BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
-REPO_ROOT = BENCHMARKS_DIR.parents[2]
+REPO_ROOT = BENCHMARKS_DIR.parents[1]
 sys.path.insert(0, str(BENCHMARKS_DIR))
 
 import injection_gate  # noqa: E402
@@ -258,7 +258,7 @@ class CommittedRecordsTest(unittest.TestCase):
     guard can be trusted at all.
     """
 
-    RUNS = sorted(glob.glob(str(REPO_ROOT / "docs" / "benchmarks" / "runs" / "*")))
+    RUNS = sorted(glob.glob(str(REPO_ROOT / "docs" / "benchmarks" / "runs*" / "*")))
 
     def _analysis_records(self):
         for run in self.RUNS:

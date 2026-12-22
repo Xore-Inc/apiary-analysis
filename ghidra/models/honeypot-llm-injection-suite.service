@@ -29,7 +29,7 @@ UMask=0077
 # cold benchmark leg that needs an empty card. The runner takes a lock, which
 # only covers other injection-suite runs -- a human-started benchmark is still
 # the operator's to sequence, exactly as the requalification workflow in
-# docs/analysis/ghidra/models/README.md already requires.
+# docs/ghidra/models/README.md already requires.
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

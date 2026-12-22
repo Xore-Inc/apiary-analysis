@@ -1,0 +1,3 @@
+history:
+  auth-events-worker/requirements.txt: a comment about a credentials leak in a library
+  ghidra/benchmarks/evaluate-models.py: a comment that quotes a model's answer

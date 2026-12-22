@@ -16,7 +16,7 @@
 # are part of the recorded provenance, and package installation needs root.
 #
 # Usage: from a debian:trixie-slim container with the repo checked out,
-#   analysis/ghidra/benchmarks/corpus/ci_verify.sh
+#   ghidra/benchmarks/corpus/ci_verify.sh
 #
 # CI splits this in two (#4995), because the toolchain is a 313 MB download:
 #   --install-only         install the toolchain and stop; run as an image build

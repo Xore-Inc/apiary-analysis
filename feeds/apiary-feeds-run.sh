@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scheduled upstream feed sync (#4339), run by the apiary-feeds-*.timer units
-# that scripts/install-upstream-feeds.sh installs on the homeserver.
+# that feeds/install-upstream-feeds.sh installs on the homeserver.
 #
 #   daily      KEV, EPSS, MITRE release check, abuse.ch IOC exports, YARA-Forge;
 #              YARA build + activate; the sandbox Suricata ruleset (#4369);

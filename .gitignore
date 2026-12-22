@@ -1,0 +1,19 @@
+# Bytecode, test and tool output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.ci-artifacts/
+# Settings with real values
+.env
+.env.*
+!.env.example
+# Fetched benchmark data and run output
+ml-worker/benchmarks/data/
+ml-worker/benchmarks/beth-data/
+llm-bench/runs/
+# Agent work folders
+.grit
+.orchestrator/
+*.pyc
+.venv/

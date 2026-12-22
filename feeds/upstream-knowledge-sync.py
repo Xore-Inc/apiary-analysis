@@ -25,7 +25,7 @@ Sources (licence recorded in each manifest):
                 is read from --abusech-key-file and never printed. Without a
                 key the source is recorded as `disabled`, not failed.
 
-Schedule (#4339, scripts/install-upstream-feeds.sh): KEV and EPSS daily,
+Schedule (#4339, feeds/install-upstream-feeds.sh): KEV and EPSS daily,
 cvelistV5 and NVD weekly, MITRE checked daily and fetched only when
 attack-stix-data publishes a new release (`--attack-version latest`), abuse.ch
 daily. Every fetch attempt, successful or not, writes

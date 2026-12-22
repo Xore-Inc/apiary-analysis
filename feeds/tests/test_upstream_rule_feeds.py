@@ -1,4 +1,4 @@
-"""scripts/upstream-rule-feeds.py + sigma_feeds.py (#4339): the YARA splitter
+"""feeds/upstream-rule-feeds.py + sigma_feeds.py (#4339): the YARA splitter
 and annotator, duplicate handling against YARA-Forge, atomic activation and
 rollback, safe archive extraction, the Sigma target mapping and the freshness
 status rows. The compile and false-positive steps need the scanner image's
@@ -17,8 +17,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts"))
-spec = importlib.util.spec_from_file_location("urf", ROOT / "scripts" / "upstream-rule-feeds.py")
+sys.path.insert(0, str(ROOT / "feeds"))
+spec = importlib.util.spec_from_file_location("urf", ROOT / "feeds" / "upstream-rule-feeds.py")
 urf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(urf)
 import sigma_feeds  # noqa: E402

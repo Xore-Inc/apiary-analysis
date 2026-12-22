@@ -6,8 +6,8 @@
 # `git pull` that changes any of them. Files it replaces are kept as
 # <file>.bak-feeds-<UTC timestamp>.
 #
-#   sudo scripts/install-upstream-feeds.sh            # install + enable timers
-#   sudo scripts/install-upstream-feeds.sh --no-start # install, enable, do not run now
+#   sudo feeds/install-upstream-feeds.sh            # install + enable timers
+#   sudo feeds/install-upstream-feeds.sh --no-start # install, enable, do not run now
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -33,10 +33,10 @@ backup_install 0755 "$here/apiary-feeds-run.sh" "$bin/apiary-feeds-run.sh"
 
 # The Sigma image, tagged by the hash of what it is built from, so a changed
 # requirements file is a new image and an unchanged one is not rebuilt.
-tag=$(cat "$repo/analysis/sigma/Dockerfile" "$repo/analysis/sigma/requirements.txt" | sha256sum | cut -c1-12)
+tag=$(cat "$repo/sigma-image/Dockerfile" "$repo/sigma-image/requirements.txt" | sha256sum | cut -c1-12)
 image="apiary-sigma:$tag"
 if ! sudo -n docker image inspect "$image" >/dev/null 2>&1; then
-  sudo -n docker build -q -t "$image" "$repo/analysis/sigma" >/dev/null
+  sudo -n docker build -q -t "$image" "$repo/sigma-image" >/dev/null
 fi
 printf '%s\n' "$image" >"/tmp/apiary-sigma-image.$$"
 backup_install 0644 "/tmp/apiary-sigma-image.$$" "$bin/sigma-image"

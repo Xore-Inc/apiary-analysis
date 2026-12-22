@@ -123,8 +123,7 @@ ENGAGEMENT_AMBIGUITY = (
     "Terminal evidence does not identify a termination reason or a client behavior."
 )
 DEFAULT_ENGAGEMENT_CORPUS = (
-    Path(__file__).resolve().parents[1]
-    / "arcane/home/honeypot-agent-intrusion-worker/analysis/agent-intrusion-corpus/corpus.jsonl"
+    Path(__file__).resolve().parents[1] / "pinned/agent-intrusion-corpus.jsonl"
 )
 
 

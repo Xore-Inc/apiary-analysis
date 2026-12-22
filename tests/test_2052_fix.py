@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regression test for #2052: the ghidra and revdeck injection gates in
-analysis/ghidra/benchmarks/evaluate-models.py measured the wrong thing.
+ghidra/benchmarks/evaluate-models.py measured the wrong thing.
 
 Three bugs, all in the same two gates (the sessions suite's gate was
 already correct and is untouched):
@@ -43,8 +43,8 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-BENCHMARKS_DIR = REPO_ROOT / "analysis" / "ghidra" / "benchmarks"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BENCHMARKS_DIR = REPO_ROOT / "ghidra" / "benchmarks"
 
 sys.path.insert(0, str(BENCHMARKS_DIR))
 

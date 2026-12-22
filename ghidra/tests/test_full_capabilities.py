@@ -15,7 +15,7 @@ inventory stays accurate as the real files change.
   since last-one-wins semantics used to let a leftover line outrank a
   fresh rewrite indefinitely.
 
-Usage: analysis/ghidra/tests/test_full_capabilities.py
+Usage: ghidra/tests/test_full_capabilities.py
 """
 
 import os
@@ -202,14 +202,14 @@ HISTORICAL_MISSES = [
     # The 8 census misses behind #2064 -- one per miss class, kept explicit
     # so deleting any of them from the sources fails loudly rather than
     # quietly shrinking the gate's reach back toward its old blind spot.
-    ("GHIDRA_REQUEST_DIR", "analysis/ghidra/worker/ghidra-worker.py"),
-    ("GHIDRA_RESULTS_DIR", "analysis/ghidra/worker/ghidra-worker.py"),
-    ("GHIDRA_SAMPLES_DIR", "analysis/ghidra/worker/ghidra-worker.py"),
-    ("GHIDRA_COWRIE_DOWNLOADS_DIR", "analysis/ghidra/worker/ghidra-worker.py"),
-    ("GHIDRA_LOCK", "analysis/ghidra/worker/ghidra-worker.py"),
-    ("GHIDRA_DATA_DIR", "analysis/ghidra/service/server.py"),
-    ("GHIDRA_QUERY_TIMEOUT_SECONDS", "analysis/ghidra/service/server.py"),
-    ("HOME", "analysis/ghidra/service/export_json.py"),
+    ("GHIDRA_REQUEST_DIR", "ghidra/worker/ghidra-worker.py"),
+    ("GHIDRA_RESULTS_DIR", "ghidra/worker/ghidra-worker.py"),
+    ("GHIDRA_SAMPLES_DIR", "ghidra/worker/ghidra-worker.py"),
+    ("GHIDRA_COWRIE_DOWNLOADS_DIR", "ghidra/worker/ghidra-worker.py"),
+    ("GHIDRA_LOCK", "ghidra/worker/ghidra-worker.py"),
+    ("GHIDRA_DATA_DIR", "ghidra/service/server.py"),
+    ("GHIDRA_QUERY_TIMEOUT_SECONDS", "ghidra/service/server.py"),
+    ("HOME", "ghidra/service/export_json.py"),
 ]
 
 CENSUS_RE = re.compile(r"""os\.(?:environ\.get|getenv)\(\s*["']([A-Z][A-Z0-9_]*)["']""")

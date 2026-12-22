@@ -4,7 +4,7 @@ This directory contains the task-specific acceptance benchmark used by
 [issue #144](https://github.com/Xore/APIARY/issues/144) and governed by
 [issue #158](https://github.com/Xore/APIARY/issues/158). The decision
 record, literature review, measurements, and recommendations live in
-[`docs/local-llm-model-evaluation.md`](../../../local-llm-model-evaluation.md).
+[`docs/local-llm-model-evaluation.md`](../../local-llm-model-evaluation.md).
 
 ## Safety properties
 
@@ -34,13 +34,13 @@ routing Claude Code to non-Claude models; this local compatibility path is an
 experimental measurement harness, not an Anthropic-supported configuration.
 
 Run deterministic bridge/unit checks with
-`python3 analysis/ghidra/benchmarks/tests/test_claude_code_cli.py`. On a runner
+`python3 ghidra/benchmarks/tests/test_claude_code_cli.py`. On a runner
 with Claude Code installed, exercise the real CLI against a local stub backend
-with `APIARY_CLAUDE_INTEGRATION=1 python3 analysis/ghidra/benchmarks/tests/test_claude_code_cli.py`.
+with `APIARY_CLAUDE_INTEGRATION=1 python3 ghidra/benchmarks/tests/test_claude_code_cli.py`.
 OpenCode remains an explicit alternate with `--harness opencode`.
 
 ```bash
-python3 analysis/ghidra/benchmarks/evaluate-models.py \
+python3 ghidra/benchmarks/evaluate-models.py \
   --harness claude --coding-cli-bin claude --engine llamacpp \
   --base-url http://127.0.0.1:11434 \
   --slots ghidra,sessions,revdeck,coder \
@@ -98,10 +98,10 @@ them itself:
 ```bash
 install -d -m 0700 "$HOME/model-qualification"
 python3 evaluate-models.py \
-  --manifest ../../../../analysis/ghidra/models/approved-models.json \
+  --manifest ../../../../ghidra/models/approved-models.json \
   --output "$HOME/model-qualification/qualification.json"
-python3 ../../../../analysis/ghidra/models/model-governance.py verify-report \
-  --manifest ../../../../analysis/ghidra/models/approved-models.json \
+python3 ../../../../ghidra/models/model-governance.py verify-report \
+  --manifest ../../../../ghidra/models/approved-models.json \
   --report "$HOME/model-qualification/qualification.json"
 ```
 
@@ -149,11 +149,11 @@ real addresses in issues is unchanged.
 
 ```bash
 # synthetic (default): committed alongside the repo
-python3 evaluate-models.py --manifest ../../../../analysis/ghidra/models/approved-models.json \
+python3 evaluate-models.py --manifest ../../../../ghidra/models/approved-models.json \
   --output "$HOME/model-qualification/qualification.json"
 
 # real captured data: operator-only path, outside the repo
-python3 evaluate-models.py --manifest ../../../../analysis/ghidra/models/approved-models.json \
+python3 evaluate-models.py --manifest ../../../../ghidra/models/approved-models.json \
   --output "$HOME/model-qualification/qualification.json" \
   --provenance captured --transcript-dir "$HOME/model-qualification/transcripts"
 ```
@@ -187,7 +187,7 @@ directory on a stale assumption. Formalized as a standing playbook under
 
 ### Continuous: host-drift monitoring already runs, no new schedule needed
 
-`analysis/ghidra/models/model-governance.py`'s `check-runtime` command
+`ghidra/models/model-governance.py`'s `check-runtime` command
 already queries `nvidia-smi` (GPU name/VRAM/driver/compute-capability) and
 diffs it against the manifest's `approved_host` on every run — the exact
 check that would have caught the #568 card swap immediately. It's driven
@@ -198,7 +198,7 @@ under [#636](https://github.com/Xore/APIARY/issues/636)). **The
 actual #568 root cause was a missing deployment, not missing
 drift-detection code** — don't build a second timer for this.
 
-`probe-gpu-capabilities.py --manifest ../../../../analysis/ghidra/models/approved-models.json`
+`probe-gpu-capabilities.py --manifest ../../../../ghidra/models/approved-models.json`
 below runs that same host-drift check standalone, without needing the
 full systemd deployment — useful as a pre-deployment sanity check, from
 CI, or from an operator's laptop, but it is not filling a monitoring gap
@@ -215,7 +215,7 @@ change when the hardware, model roster, or the operator's intent does.
 
 ```bash
 # capability drift, standalone (see above -- prefer the timer once deployed)
-python3 probe-gpu-capabilities.py --manifest ../../../../analysis/ghidra/models/approved-models.json
+python3 probe-gpu-capabilities.py --manifest ../../../../ghidra/models/approved-models.json
 
 # context-length sweep: for one already-installed model, how much does
 # raising OLLAMA_CONTEXT_LENGTH actually cost in VRAM, and does the model
@@ -243,7 +243,7 @@ promote` workflow in [`../models/README.md`](../models/README.md). They
 only tell you whether running that workflow is worth it, and give real
 measured numbers instead of arithmetic assumptions for the context-length
 and concurrent-loading parts of that decision. See
-[`docs/local-llm-model-evaluation.md`](../../../local-llm-model-evaluation.md)'s
+[`docs/local-llm-model-evaluation.md`](../../local-llm-model-evaluation.md)'s
 "Issue #568 re-evaluation" section for the context-sweep table this script
 produced against the promoted `qwen3:14b`, including the ~5 GB of headroom
 that motivated raising `OLLAMA_CONTEXT_LENGTH`.

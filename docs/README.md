@@ -9,7 +9,7 @@ scripts that run on the sensor host.
 > planned in the github-analysis-integration-roadmap doc (removed with
 > #1662's stale-doc sweep; **built** as summarized below) and is tracked in
 > [#73](https://github.com/Xore/APIARY/issues/73)
-> (upstream YARA corpus sync — built, see [`arcane/home/honeypot-payload-analysis/analysis/yara/`](../../arcane/home/honeypot-payload-analysis/analysis/yara/) and its [operator doc](yara/README.md)) and
+> (upstream YARA corpus sync — built, see [`payload-analysis/yara/`](../payload-analysis/yara/) and its [operator doc](yara/README.md)) and
 > [#74](https://github.com/Xore/APIARY/issues/74) (the manual publisher).
 > Per the roadmap's own status line: **built** — dashboard trigger/read
 > (Phases 2-3), the host publisher itself (Phase 1), queue health/alerting
@@ -18,7 +18,7 @@ scripts that run on the sensor host.
 > `_ALERT_POSITIVES` and both spool bind-mounts are in the dashboard
 > service); the host publisher is **built but not installed** on a given
 > deployment until an operator runs
-> `analysis/github/install-github-publisher.sh` there. Publication is **not**
+> `github/install-github-publisher.sh` there. Publication is **not**
 > automatic even where installed — see "Publication is manual" below.
 
 ---
@@ -77,12 +77,12 @@ in `arcane/home/`. The table names the current home of each.
 |---|---|
 | `analysis/analyze.py` | Offline triage of Cowrie / http-honeypot / multipot / Dionaea JSON logs. Stdlib only |
 | `analysis/collect.sh` | **Deprecated.** Cron-driven bulk copy of captures into a clone of `Xore/honeypot`. Superseded by the dashboard button; kept for a one-time manual backfill |
-| `arcane/home/honeypot-payload-analysis/analysis/dedupe-payloads.py` | Collapses duplicate captures by SHA-256 |
-| *not here* — the YARA scanner moved to `arcane/home/honeypot-payload-analysis/analysis/yara/` (#1502) | Networkless YARA scanner sidecar, local rules, and vendored upstream corpus (`sync-yara.sh`); operator doc kept at [`yara/README.md`](yara/README.md) |
-| `analysis/ghidra/` (code), [`ghidra/`](ghidra/README.md) (docs) | Headless Ghidra reverse-engineering pipeline, local-model triage, and the analysis-host installer ([`ghidra/README.md`](ghidra/README.md)) |
+| `payload-analysis/dedupe-payloads.py` | Collapses duplicate captures by SHA-256 |
+| *not here* — the YARA scanner moved to `payload-analysis/yara/` (#1502) | Networkless YARA scanner sidecar, local rules, and vendored upstream corpus (`sync-yara.sh`); operator doc kept at [`yara/README.md`](yara/README.md) |
+| `ghidra/` (code), [`ghidra/`](ghidra/README.md) (docs) | Headless Ghidra reverse-engineering pipeline, local-model triage, and the analysis-host installer ([`ghidra/README.md`](ghidra/README.md)) |
 | the es-results-importer (the Python worker was removed in #4006; the Rust importer loop in `backend-service/src/es_importer.rs` does this now) | Ships Ghidra/sandbox/GitHub-analysis/workbench-run results into Elasticsearch, read-only, alongside the raw event stream ([#378](https://github.com/Xore/APIARY/issues/378)) |
 | `arcane/home/honeypot-init/analysis/elasticsearch-setup.sh`, `arcane/home/honeypot-init/analysis/honeypot-kibana-setup.sh`, `arcane/home/honeypot-elk/analysis/filebeat.yml` | Log pipeline and search UI provisioning. `evebox.yaml` is gone — the Suricata event store moved out of EveBox's SQLite into Elasticsearch, so the container is configured entirely by CLI flags in `arcane/home/honeypot-elk/compose.yml`; packet capture and session replay is **Arkime** (`arcane/home/honeypot-elk/arkime/config.ini`, templates in `arcane/home/honeypot-init/arkime/composable-templates.js`) |
-| `analysis/backup-honeypot.sh`, `analysis/verify-backup.sh`, `arcane/home/honeypot-utilities/analysis/log-maintenance.sh`, [`RECOVERY.md`](RECOVERY.md) | Retention and recovery |
+| `analysis/backup-honeypot.sh`, `analysis/verify-backup.sh`, `arcane/home/honeypot-utilities/analysis/log-maintenance.sh`, [`RECOVERY.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/analysis/RECOVERY.md) | Retention and recovery |
 | `analysis/verify-stack.py` | Post-deploy/recovery health gate over the backend's `/api/v1/source-health` ([#2086](https://github.com/Xore/APIARY/issues/2086)) |
 
 The GitHub Actions workflow itself lives at
@@ -101,7 +101,7 @@ disclosure, so it is never triggered by a timer or a directory watcher.
 The path is a per-sample, admin-only, confirm-gated button in the dashboard
 (`POST /github-analysis/submit`, requiring `confirm=publish` in addition to
 the admin+same-origin check every other submission route already has),
-backed by a root-owned host publisher (`analysis/github/`) — the same
+backed by a root-owned host publisher (`github/`) — the same
 spool-file pattern the KVM sandbox and Ghidra submissions already use. Two
 independent gates stand between a confirmed dashboard click and an actual
 public push: the dashboard's own confirmation, and the host publisher's own

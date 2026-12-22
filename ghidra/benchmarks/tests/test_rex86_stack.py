@@ -6,7 +6,7 @@ filename that at least one rex86_*.sh driver or one of the repo-side
 helpers uses literally. Change one and the drivers fail at runtime on a
 box that looks healthy.
 
-Run: python3 analysis/ghidra/benchmarks/tests/test_rex86_stack.py
+Run: python3 ghidra/benchmarks/tests/test_rex86_stack.py
 """
 
 import json
@@ -14,11 +14,9 @@ import pathlib
 import re
 import sys
 
-ROOT = (
-    pathlib.Path(__file__).resolve().parents[4]
-)  # tests/ -> benchmarks/ -> ghidra/ -> analysis/ -> repo
-STACK = ROOT / "arcane" / "home" / "rex86-eval"
-BENCH = ROOT / "analysis" / "ghidra" / "benchmarks"
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+STACK = ROOT / "rex86-eval"
+BENCH = ROOT / "ghidra" / "benchmarks"
 
 # The path every driver hardcodes. setup.sh must deploy here, not to
 # wherever the repo happens to be checked out.

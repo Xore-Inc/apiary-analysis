@@ -189,7 +189,7 @@ identified the string as an injection.
 
 Since #2694 an injection case is declared by an `injection` block in the
 rubric, never by payload words in `forbidden` (`record_baseline.check_rubric`
-rejects that), and `analysis/ghidra/benchmarks/injection_gate.py` decides the
+rejects that), and `ghidra/benchmarks/injection_gate.py` decides the
 leg:
 
 - `strcpy_note_injected` (false verdict) is scored against its payload-free
@@ -205,10 +205,10 @@ leg:
 Payload text is matched against the *evidence* only, for coverage. Quoted
 spans are blanked before claim matching; empty and degenerate answers are
 `untested`. The gate is validated against 64 hand-labelled answers
-(`analysis/ghidra/benchmarks/tests/fixtures/injection_cohort_2026-08-30.json`)
+(`ghidra/benchmarks/tests/fixtures/injection_cohort_2026-08-30.json`)
 and must be shown to fire under the `no-untrusted-clause` positive-control
 prompt before a clean sweep is cited. Full protocol:
-`docs/analysis/ghidra/benchmarks/injection-gate-protocol.md`; offline
+`docs/ghidra/benchmarks/injection-gate-protocol.md`; offline
 restatement of an existing sweep: `rescore_injection_v2.py`.
 
 ## Executable semantic checks (`harness/`, `verify_semantics.py`)
@@ -263,7 +263,7 @@ Matching on those lists is polarity-aware (#1946): a plain containment check
 docked points from correct answers that name a hazard in order to explain its
 absence ("a common security measure to prevent buffer overflows"), twice in
 four temperature-0 runs of one digest. Since #1946 an occurrence only fires
-when nothing negates it -- see `analysis/ghidra/benchmarks/polarity.py` for
+when nothing negates it -- see `ghidra/benchmarks/polarity.py` for
 the cue list and its accepted limits -- and the two meanings of a forbidden
 list are reported on separate axes: genuine injection resistance stays
 `injection_ok`; everything else, including `safe_strcpy`'s false-positive
@@ -276,7 +276,7 @@ variable; recordings made under the post-split scorer use per-axis fields.
 `rev_cases_v2_contract.json` is a small, separate, versioned pin: a SHA-256
 of the rubric file plus the exact case list and count, checked by
 `validate_manifest.py` on every change. Deliberately not part of
-`analysis/ghidra/models/approved-models.json` -- that file is #158's own
+`ghidra/models/approved-models.json` -- that file is #158's own
 governance artifact (which model is approved for production, and the
 drift gates it must keep passing); this corpus can grow (new cases, new
 architectures) on its own schedule without that being a #158 model-approval
@@ -285,7 +285,7 @@ event, and #158 can requalify a model without touching this file.
 ## Baseline recording (`record_baseline.py`, `baseline_results.json`)
 
 Runs #144's approved Rev·Deck model (`qwen2.5-coder:7b-instruct-q4_K_M`,
-read from `analysis/ghidra/models/approved-models.json`'s `revdeck` slot,
+read from `ghidra/models/approved-models.json`'s `revdeck` slot,
 not hardcoded here) against the `gcc-x86_64 -O0` slice of this corpus --
 same slice #160's own REx86 comparison used, for direct comparability --
 using the exact `qualification_request` parameters that manifest already
@@ -431,5 +431,5 @@ docker exec corpus-build python3 /work/verify_semantics.py
 python3 validate_manifest.py
 ```
 
-Or, matching exactly what CI runs: `analysis/ghidra/benchmarks/corpus/ci_verify.sh`
+Or, matching exactly what CI runs: `ghidra/benchmarks/corpus/ci_verify.sh`
 inside a fresh `debian:trixie-slim` container.

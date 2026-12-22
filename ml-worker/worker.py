@@ -21,7 +21,7 @@ from datetime import time as dt_time
 # #188 failure-vs-empty shape, #190 batch caps) are the reference
 # implementation of the repo's shared incremental-checkpoint consume
 # pattern and now live in the vendored, contract-tested
-# analysis/es-consume/es_consume.py (this file carries a byte-identical
+# es-consume/es_consume.py (this file carries a byte-identical
 # copy -- ml-worker/tests/test_es_consume_vendoring.py enforces that).
 # advance_checkpoint()/fetch_new_events() stay as thin wrappers so every
 # call site and test keeps its exact signature and log text.
@@ -389,7 +389,7 @@ def advance_checkpoint(events: list, previous: "dict | None") -> dict:
     total history.
     """
     # #1971: implementation extracted verbatim into the vendored shared
-    # module (analysis/es-consume/es_consume.py); this wrapper keeps the
+    # module (es-consume/es_consume.py); this wrapper keeps the
     # call-site/test-facing name and shape. That module's contract suite
     # drives both this code (as vendored) and a Go port through the same
     # fixture stream -- advance_checkpoint's equal-timestamp semantics are

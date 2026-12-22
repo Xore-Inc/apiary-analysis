@@ -6,7 +6,7 @@
 # llm-worker/injection_suite.py, and the entry point is
 # `worker.py --injection-suite`. None of it is run by CI: the suite loads the
 # real model onto the analysis host's GPU, and the same reason the approved-model
-# requalification in docs/analysis/ghidra/models/README.md is an operator
+# requalification in docs/ghidra/models/README.md is an operator
 # workflow rather than a workflow file. So this is the automation the brief asks
 # for -- weekly, and on a model/runtime pin change -- rather than one more
 # unwired test that nothing ever executes.
@@ -22,8 +22,8 @@
 # it against a stale checkout would qualify code that is not the deployed one.
 #
 # Usage:
-#   analysis/ghidra/models/run-llm-injection-suite.sh weekly
-#   analysis/ghidra/models/run-llm-injection-suite.sh onchange
+#   ghidra/models/run-llm-injection-suite.sh weekly
+#   ghidra/models/run-llm-injection-suite.sh onchange
 #
 # The two modes exist because the two triggers want opposite answers to "has
 # anything changed?". The weekly timer must always measure, since its job is
@@ -48,7 +48,7 @@ set -euo pipefail
 # one is a hard error below rather than a fallback.
 : "${APIARY_REPO_DIR:=/opt/apiary}"
 : "${LLM_INJECTION_SUITE_RECORD_DIR:=/var/lib/honeypot-ghidra/injection-suite}"
-# Same 30-day recommendation docs/analysis/ghidra/models/README.md gives for
+# Same 30-day recommendation docs/ghidra/models/README.md gives for
 # verbose qualification reports. A report is a set of model verdicts and
 # digests, not captured data, but it is still an unbounded default-to-be.
 : "${LLM_INJECTION_SUITE_RETENTION_DAYS:=30}"
@@ -81,7 +81,7 @@ command -v docker >/dev/null 2>&1 || die "docker is not on PATH"
 # approves. If those two drift apart the suite is not testing what the
 # governance record says it is, and a pass would be a pass on the wrong model.
 approved_digest="$(
-  python3 - "$APIARY_REPO_DIR/analysis/ghidra/models/approved-models.json" <<'PY'
+  python3 - "$APIARY_REPO_DIR/ghidra/models/approved-models.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as handle:
     manifest = json.load(handle)
@@ -116,7 +116,7 @@ fi
 fingerprint_file="$LLM_INJECTION_SUITE_RECORD_DIR/.fingerprint"
 fingerprint="$({
   sha256sum \
-    "$APIARY_REPO_DIR/analysis/ghidra/models/approved-models.json" \
+    "$APIARY_REPO_DIR/ghidra/models/approved-models.json" \
     "$APIARY_REPO_DIR/llm-worker/contracts.py" \
     "$APIARY_REPO_DIR/llm-worker/injection_corpus.jsonl" \
     "$APIARY_REPO_DIR/llm-worker/injection_suite.py" \

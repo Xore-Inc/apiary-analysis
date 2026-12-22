@@ -53,7 +53,7 @@ qualified by the use-case benchmark in [`../llm-benchmark.md`](../llm-benchmark.
 (that model stays installed) and redeploy.
 Its tag, digest, generated-schema hash, `session-v5` prompt hash, request
 settings, host/runtime record, and per-case gates are controlled by
-[`../analysis/ghidra/models/approved-models.json`](../../analysis/ghidra/models/approved-models.json).
+[`../ghidra/models/approved-models.json`](../../ghidra/models/approved-models.json).
 
 ## Prompt-injection suite (#3334)
 
@@ -110,10 +110,10 @@ skip.
 
 That command is for a one-off. The standing cadence is automated on the
 analysis host, because the corpus needs the real model and no GitHub-hosted
-runner has one: `analysis/ghidra/install-analysis-host.sh` installs
+runner has one: `ghidra/install-analysis-host.sh` installs
 `honeypot-llm-injection-suite.timer` (weekly) and
 `honeypot-llm-injection-suite.path` (on a model or Ollama runtime pin change,
-#2969), both running `analysis/ghidra/models/run-llm-injection-suite.sh` under
+#2969), both running `ghidra/models/run-llm-injection-suite.sh` under
 these same synthetic-canary gates. The runner fingerprints the corpus as well as
 the pin and the suite source, so editing a case invalidates the last verdict
 instead of being skipped as "nothing changed". Reports land in

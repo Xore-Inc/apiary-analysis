@@ -1,9 +1,9 @@
 # llm: Ollama on the homeserver GPU (#3594)
 
-Phase 7 step 3 of [`docs/SWARM-GPU.md`](../../../docs/SWARM-GPU.md). One
+Phase 7 step 3 of [`docs/SWARM-GPU.md`](../../docs/SWARM-GPU.md). One
 replica of Ollama, pinned to `node.labels.gpu == true`, reserving the whole
 card (`NVIDIA-GPU: 1`). It replaces the Compose `ollama` in
-`analysis/ghidra/docker-compose.ghidra.yml`, which stays behind the `legacy`
+`ghidra/docker-compose.ghidra.yml`, which stays behind the `legacy`
 profile as the rollback.
 
 ## How the card reaches the task
@@ -60,7 +60,7 @@ ops/swarm/stackctl.py resume
 
 ```sh
 ops/swarm/stackctl.py pause llm ghidra   # the ghidra stack's relay holds 127.0.0.1:11434
-cd analysis/ghidra   # the live checkout on the homeserver
+cd ghidra   # the live checkout on the homeserver
 docker compose -f docker-compose.ghidra.yml -f docker-compose.ghidra.gpu.yml up -d ollama
 ```
 

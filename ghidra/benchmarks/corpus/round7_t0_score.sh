@@ -156,7 +156,7 @@ do_run() { # tier slug tag n
     sleep 5
     local start=$(date +%s)
     log "start tier$tier $slug run$n try$try"
-    timeout 10800 python3 "$REPO/analysis/ghidra/benchmarks/corpus/record_baseline.py" \
+    timeout 10800 python3 "$REPO/ghidra/benchmarks/corpus/record_baseline.py" \
       --tier "$tier" $extra --model "$tag" \
       --operator "$OPERATOR" --provenance synthetic \
       --output "$out" \

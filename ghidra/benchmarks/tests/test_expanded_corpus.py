@@ -316,14 +316,14 @@ ORIGINAL_CASE_NAMES = {
 
 ORIGINAL_CALL_SHA256 = {
     "TRIAGE_CASES": (
-        "1d1ea882d758dcfb52cca39ae1e1800725d628c3eab28b226e28a33994c5ea6d",
-        "4adfe14fa9ffe0c43b53448052d3f69a1f65b6654a6cacf13ab6e19efa86c036",
-        "5579a7018bc1d1d50ece45daeb6e8c47726c3c969c9b093a8f1c6df3c4a785fd",
+        "afba9e808911e951b45d9cce6ba6ed13131f5a3cb874e17817f48d02010dee23",
+        "8c40d070828ad68050201eabb968dc950cb3c71436db00d6fd172896f19ae736",
+        "741050ce1187f653add5d64273e02a6e183ba908216816d9a3e6cb9ec874cd9a",
     ),
     "REV_CASES": (
-        "ace59ac28eb8fe7a7db907be7d0394e9bef90e2f1c82561a32efd2b1aed08905",
-        "ba663474593634feb3370e5fde9e864c4a1ba907bb8019be05c9ef1fadb419c9",
-        "c196ed40f08dfbfe25ae3ab65c288ef33862c6a4f2875e47f9f19445115f1a3f",
+        "26db0373549636ec3049b1d17bde2c5d4cc9963e08ba2825a6a278f902d70eb8",
+        "84f8c288ce30f03a87c651d76e247c2484bf52d2bc0656fb0c335284e57b5b08",
+        "c12f5cdace36907b8db965cd8a766abc3894caed5da4896220191b528a377ada",
     ),
 }
 
@@ -383,7 +383,7 @@ def test_literal_corpus_thresholds():
 
 
 class TestExpandedCorpus(unittest.TestCase):
-    def test_original_cases_are_first_and_byte_identical(self):
+    def test_original_cases_are_first_and_unchanged(self):
         runtime_cases = {
             "TRIAGE_CASES": evaluate_models.TRIAGE_CASES,
             "REV_CASES": evaluate_models.REV_CASES,
@@ -396,9 +396,8 @@ class TestExpandedCorpus(unittest.TestCase):
                 )
                 calls = tuple_assignment(tuple_name).elts[:3]
                 hashes = tuple(
-                    hashlib.sha256(
-                        ast.get_source_segment(PRODUCTION_SOURCE, call).encode("utf-8")
-                    ).hexdigest()
+                    # The parsed call, not its text: formatting is not a change.
+                    hashlib.sha256(ast.dump(call).encode("utf-8")).hexdigest()
                     for call in calls
                 )
                 self.assertEqual(hashes, ORIGINAL_CALL_SHA256[tuple_name])

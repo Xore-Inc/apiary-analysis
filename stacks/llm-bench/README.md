@@ -1,7 +1,7 @@
 # llm-bench: the LLM benchmark Ollama (#4245, #3587)
 
 Part of epic #3587. It replaces the Compose project `llm-bench`
-(`analysis/llm-bench/compose.yml`, container `llm-bench-ollama`). Both services
+(`llm-bench/compose.yml`, container `llm-bench-ollama`). Both services
 are pinned to the homeserver and **scaled to 0** (Xore, 2026-12-21). They run
 only while a benchmark runs.
 
@@ -18,7 +18,7 @@ only while a benchmark runs.
   with `llm` still running stays pending with `insufficient resources`.
   This only holds while **both** stacks really carry the reservation, which
   Arcane up to v3.4.2 drops on a plain sync. `stackctl deploy` puts it back
-  (#4988, [`docs/SWARM-GPU.md`](../../../docs/SWARM-GPU.md)). Before a run,
+  (#4988, [`docs/SWARM-GPU.md`](../../docs/SWARM-GPU.md)). Before a run,
   `ops/swarm/stackctl.py status llm` and `status llm-bench` must exit 0.
 - The harness (`python -m llmbench`) runs on the host and talks to the relay
   at `http://127.0.0.1:11436`, which is the harness default (`LLMBENCH_OLLAMA`
@@ -46,7 +46,7 @@ The GPU has one owner at a time:
    `docker service scale llm-bench_bench-ollama=1 llm-bench_relay=1`. The sync
    is manual (no autoSync), so nothing scales it back during the run. Wait for
    both tasks to be healthy (`ops/swarm/stackctl.py status llm-bench`).
-3. Run the harness as in [docs/llm-benchmark.md](../../../docs/llm-benchmark.md#running-it).
+3. Run the harness as in [docs/llm-benchmark.md](../../docs/llm-benchmark.md#running-it).
    The GPU lease still works: the live Ollama is gone, so it has nothing to
    unload.
 4. Scale both services back to 0, the same way.

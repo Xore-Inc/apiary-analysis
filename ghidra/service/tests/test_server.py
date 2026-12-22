@@ -5,11 +5,11 @@ runs in CI seconds without needing a real Ghidra install or a real sample.
 
 The fake script writes the same three artifact files the real
 export_json.py post-script produces, in the exact shapes
-analysis/ghidra/worker/ghidra-worker.py's GhidraClient expects (confirmed
+ghidra/worker/ghidra-worker.py's GhidraClient expects (confirmed
 directly against the real service on the homeserver before writing this,
 not invented) -- verifying server.py's HTTP/queue layer, not Ghidra itself.
 
-Usage: analysis/ghidra/service/tests/test_server.py
+Usage: ghidra/service/tests/test_server.py
 """
 
 import base64

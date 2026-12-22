@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "llm-worker"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "llm-worker"))
 
 import injection_gate  # noqa: E402
 import polarity  # noqa: E402

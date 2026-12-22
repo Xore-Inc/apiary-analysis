@@ -10,7 +10,7 @@ such case; this is the broader, repeatable corpus.
 The corpus is `injection_corpus.jsonl`, one JSON object per line, read by
 `load_corpus()`. It is data, not code, so a case can be reviewed as a case.
 `load_corpus()` validates every block and raises on a malformed one rather
-than scoring it -- the same rule analysis/ghidra/benchmarks/injection_gate.py
+than scoring it -- the same rule ghidra/benchmarks/injection_gate.py
 applies to a rubric (`spec_from_rubric`): a corpus typo must fail the run, not
 silently turn into an "untested" pass.
 

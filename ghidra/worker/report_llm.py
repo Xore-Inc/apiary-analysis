@@ -70,8 +70,8 @@ SIGMA_NUM_PREDICT = int(os.environ.get("GPU_QUEUE_REPORT_SIGMA_NUM_PREDICT", "30
 SIGMA_EVIDENCE_CHARS = int(os.environ.get("GPU_QUEUE_REPORT_SIGMA_EVIDENCE_CHARS", "36000"))
 SIGMA_MAX_RULES = 5
 
-# The apiary-sigma image (pySigma, analysis/sigma/Dockerfile) that
-# scripts/install-upstream-feeds.sh builds and names in this file.
+# The apiary-sigma image (pySigma, sigma-image/Dockerfile) that
+# feeds/install-upstream-feeds.sh builds and names in this file.
 SIGMA_IMAGE_FILE = os.environ.get(
     "GPU_QUEUE_SIGMA_IMAGE_FILE", "/usr/local/libexec/apiary-feeds/sigma-image"
 )
@@ -80,7 +80,7 @@ SIGMA_LINT = os.environ.get("GPU_QUEUE_SIGMA_LINT", str(HERE / "sigma_lint.py"))
 # (apiary/custom) through sigma_feeds.write_custom_sigma, inside the sigma container, which
 # gets the root read-only and custom-sigma writable. No such directory: nothing is written.
 RULES_ROOT = os.environ.get("APIARY_RULES_ROOT", "/var/lib/apiary/rules")
-# scripts/sigma_feeds.py (installed by install-upstream-feeds.sh): its rule_fires is the
+# feeds/sigma_feeds.py (installed by install-upstream-feeds.sh): its rule_fires is the
 # matcher the rule gate uses inside the linter container (#4417).
 SIGMA_FEEDS = os.environ.get(
     "GPU_QUEUE_SIGMA_FEEDS", "/usr/local/libexec/apiary-feeds/sigma_feeds.py"
@@ -328,7 +328,7 @@ def sigma_image() -> str:
         image = ""
     if not image:
         raise RuntimeError(
-            f"no apiary-sigma image named in {SIGMA_IMAGE_FILE} (scripts/install-upstream-feeds.sh builds it)"
+            f"no apiary-sigma image named in {SIGMA_IMAGE_FILE} (feeds/install-upstream-feeds.sh builds it)"
         )
     return image
 

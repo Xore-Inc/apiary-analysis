@@ -37,7 +37,7 @@ quant_levels=("$@")
 for a in "${quant_levels[@]}"; do
   [ "$a" = "--accept-template-diff" ] && ACCEPT_TEMPLATE_DIFF=1
 done
-quant_levels=($(printf '%s\n' "${quant_levels[@]}" | grep -v -- '--accept-template-diff'))
+mapfile -t quant_levels < <(printf '%s\n' "${quant_levels[@]}" | grep -v -- '--accept-template-diff')
 
 BASE_TAG=${BASE_TAG:?BASE_TAG env var required -- the production tag to copy TEMPLATE/PARAMETER/SYSTEM from}
 CALIB_FILE=${CALIB_FILE:?CALIB_FILE env var required -- calibration text for llama-imatrix, must not touch the corpus (plan §6.1)}

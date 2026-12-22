@@ -1,5 +1,5 @@
 """Sigma linter for model-written rules (#4146), run inside the apiary-sigma
-image (analysis/sigma/Dockerfile: pySigma 2.2 with the Elasticsearch backend),
+image (sigma-image/Dockerfile: pySigma 2.2 with the Elasticsearch backend),
 started by report_llm.lint() with no network and a read-only root.
 
 stdin:  {"yaml": "<rules as YAML documents>", "model": "...", "run": "...", "max_rules": 5,
@@ -50,7 +50,7 @@ import sys
 import uuid
 
 ATTACK_DIR = "/opt/attack"
-# scripts/sigma_feeds.py (rule_fires), bind-mounted next to this file by report_llm.lint().
+# feeds/sigma_feeds.py (rule_fires), bind-mounted next to this file by report_llm.lint().
 FEEDS_DIR = "/opt"
 
 SID_RE = re.compile(r"S-1-5-21-\d+-\d+-\d+-\d+")

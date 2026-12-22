@@ -13,12 +13,12 @@ third-party deps) so this one file can be vendored as-is into any worker's
 environment without adding a dependency -- ghidra-worker.py runs host-side
 with nothing but the interpreter, and this needs to work there unchanged.
 It is *vendored*, not imported across containers: see
-analysis/ghidra/worker/gpu_queue.py (installed alongside ghidra-worker.py by
+ghidra/worker/gpu_queue.py (installed alongside ghidra-worker.py by
 install-analysis-host.sh) and llm-worker/gpu_queue.py (copied in at build
 time). Keep those in sync with this canonical copy -- a contract test in
 each consumer's test suite asserts byte-for-byte equality, the same pattern
 already used for TRIAGE_SYSTEM/TRIAGE_WORKFLOWS between ghidra-worker.py and
-evaluate-models.py (see analysis/ghidra/worker/tests/test_ghidra_worker.py).
+evaluate-models.py (see ghidra/worker/tests/test_ghidra_worker.py).
 
 Every function here is a plain HTTP call to Elasticsearch or `nvidia-smi`;
 none of it executes captured data or picks a model -- that decision stays
@@ -332,7 +332,7 @@ def list_queue(
     # that filter accidentally worked -- not something to rely on, fixed the
     # same way for both.
     #
-    # analysis/gpu-queue/test_gpu_queue.py cross-asserts this contract: every
+    # gpu-queue/test_gpu_queue.py cross-asserts this contract: every
     # field path queried below must resolve within ensure_index()'s own
     # mapping payload. If you rename or re-shape either side here, update the
     # test -- it exists precisely to catch creator and querier disagreeing
@@ -446,7 +446,7 @@ def is_abort_requested(es_host: str, job_id: str) -> bool:
 # GPU leases (#4245). A lease is a queue document that is never queued: it is
 # written straight into "running" by a caller that wants the card for a
 # bounded window without being one of the job types the drainer runs -- the
-# LLM benchmark (analysis/llm-bench) is the one user. Being "running" in this
+# LLM benchmark (llm-bench) is the one user. Being "running" in this
 # index is what makes every existing consumer step aside without knowing
 # about leases: llm-worker skips its cycles while anything runs, and the
 # drainer finds no headroom while the holder's model is resident. The holder

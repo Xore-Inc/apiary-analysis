@@ -11,7 +11,7 @@ switch, the SMB exploit and the ransomware all sit in nested images inside it
 ## Embedded payloads
 
 After Ghidra has analysed a sample, `ghidra-worker.py` asks the statictools
-sidecar (`POST /v1/embedded`, `analysis/ghidra/statictools/embedded.py`) for the
+sidecar (`POST /v1/embedded`, `ghidra/statictools/embedded.py`) for the
 payloads inside it. They are found by structure, never by running anything:
 
 | Kind | How it is found | What happens to it |
@@ -60,7 +60,7 @@ embedded payload digest, fenced as untrusted data the model may cite but not
 follow. The model is told to judge the sample as delivered: an indicator found
 in an embedded payload counts as present in the sample, cited by the payload's
 SHA-256 prefix (the first live WannaCry run called the launcher "not the main
-payload" and marked the worm's indicators "not in this file"). Profiles (`analysis/ghidra/worker/revdeck_profiles.py`):
+payload" and marked the worm's indicators "not in this file"). Profiles (`ghidra/worker/revdeck_profiles.py`):
 
 | Profile | Selected by | Step budget |
 |---|---|---|
@@ -108,7 +108,7 @@ races a turn's own write. Every applied action is logged in
 
 ## Benchmark
 
-The Rev·Deck suite (`analysis/llm-bench`, version `revdeck-v3`) sends every
+The Rev·Deck suite (`llm-bench`, version `revdeck-v3`) sends every
 case the same profile block, built from the sample's result by the worker's own
 module, and keeps the WannaCry launcher as a fixed regression case: it passes
 only when the verdict says ransomware or worm and states the kill switch,

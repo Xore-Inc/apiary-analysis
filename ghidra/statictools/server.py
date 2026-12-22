@@ -3,7 +3,7 @@
 
 Loopback-only HTTP service alongside the Ghidra REST container and Ollama in
 docker-compose.ghidra.yml, for the same reason those two are containers
-instead of host pip installs: analysis/ghidra/worker/ghidra-worker.py is a
+instead of host pip installs: ghidra/worker/ghidra-worker.py is a
 host-side script that runs stdlib-only on purpose (see its own module
 docstring), and ssdeep/tlsh/lief are compiled/C-extension dependencies that
 would break that guarantee -- and that a bare `pip install` would leave one

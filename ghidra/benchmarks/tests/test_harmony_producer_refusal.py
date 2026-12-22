@@ -31,7 +31,7 @@ No model, no GPU, no Ollama, no network: each producer is driven with the model
 it would have been pointed at and every request sink is asserted not to have
 been reached.
 
-Run: python analysis/ghidra/benchmarks/tests/test_harmony_producer_refusal.py  (CI quality.yml)
+Run: python ghidra/benchmarks/tests/test_harmony_producer_refusal.py  (CI quality.yml)
 """
 
 import importlib.util

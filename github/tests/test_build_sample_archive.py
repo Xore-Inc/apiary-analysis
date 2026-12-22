@@ -1,4 +1,4 @@
-"""Tests for analysis/github/build-sample-archive.py using synthetic bytes only (no real samples).
+"""Tests for github/build-sample-archive.py using synthetic bytes only (no real samples).
 
 Needs gpg and 7za (p7zip) on PATH; skipped otherwise. The store, passphrase and archive all
 live in a temp dir.

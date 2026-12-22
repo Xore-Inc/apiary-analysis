@@ -28,8 +28,8 @@ import sys
 
 import pytest
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-CLAIMS_MODULE = REPO_ROOT / "analysis" / "ghidra" / "benchmarks" / "claims.py"
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+CLAIMS_MODULE = REPO_ROOT / "ghidra" / "benchmarks" / "claims.py"
 
 
 def _load_claims():

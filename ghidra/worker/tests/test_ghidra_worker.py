@@ -7,7 +7,7 @@ of the two pure functions that decide whether triage runs at all and what its
 answer is allowed to say — those are where a mistake is silent rather than
 loud, so they are tested without a server in the way.
 
-Usage: analysis/ghidra/worker/tests/test_ghidra_worker.py
+Usage: ghidra/worker/tests/test_ghidra_worker.py
 """
 
 import hashlib
@@ -1121,7 +1121,7 @@ class QueueESStub(BaseHTTPRequestHandler):
     PUT /<index>/_doc/<job_id> records the document verbatim instead of
     storing it, so a queued job can be inspected for its payload shape
     without a real ES. Paired with GPU_QUEUE_TRANSPORT=direct (see
-    analysis/gpu-queue/gpu_queue.py -- host-side requests otherwise bridge
+    gpu-queue/gpu_queue.py -- host-side requests otherwise bridge
     through a docker container that can never reach this runner's
     loopback, which is why the enqueue-success path had zero coverage).
 
@@ -1810,17 +1810,17 @@ def test_revdeck_standalone(revdeck):
 
 def test_approved_contract():
     """The qualified benchmark prompt must be the prompt used in production."""
-    root = Path(__file__).resolve().parents[4]
+    root = Path(__file__).resolve().parents[3]
     worker_spec = importlib.util.spec_from_file_location("contract_worker", WORKER)
     worker = importlib.util.module_from_spec(worker_spec)
     sys.modules["contract_worker"] = worker
     worker_spec.loader.exec_module(worker)
-    benchmark_path = root / "analysis/ghidra/benchmarks/evaluate-models.py"
+    benchmark_path = root / "ghidra/benchmarks/evaluate-models.py"
     benchmark_spec = importlib.util.spec_from_file_location("contract_benchmark", benchmark_path)
     benchmark = importlib.util.module_from_spec(benchmark_spec)
     sys.modules["contract_benchmark"] = benchmark
     benchmark_spec.loader.exec_module(benchmark)
-    manifest = json.loads((root / "analysis/ghidra/models/approved-models.json").read_text())
+    manifest = json.loads((root / "ghidra/models/approved-models.json").read_text())
     check(
         worker.TRIAGE_PROMPT_VERSION
         == manifest["slots"]["ghidra"]["contract"]["prompt_contract_version"],
@@ -1855,12 +1855,12 @@ def test_gpu_queue_vendored_copy_matches_canonical():
     drifts from the canonical one is exactly the kind of thing that's easy
     to miss in review; catch it in CI instead.
     """
-    root = Path(__file__).resolve().parents[4]
-    canonical = (root / "analysis/gpu-queue/gpu_queue.py").read_text()
-    vendored = (root / "analysis/ghidra/worker/gpu_queue.py").read_text()
+    root = Path(__file__).resolve().parents[3]
+    canonical = (root / "gpu-queue/gpu_queue.py").read_text()
+    vendored = (root / "ghidra/worker/gpu_queue.py").read_text()
     check(
         canonical == vendored,
-        "analysis/ghidra/worker/gpu_queue.py matches analysis/gpu-queue/gpu_queue.py byte-for-byte",
+        "ghidra/worker/gpu_queue.py matches gpu-queue/gpu_queue.py byte-for-byte",
     )
 
 

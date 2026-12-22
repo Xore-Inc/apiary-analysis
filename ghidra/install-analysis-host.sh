@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # install-analysis-host.sh — stand up the Ghidra analysis backend on this host.
 #
-# The containers are the swarm stack `ghidra` (swarm/stacks/ghidra, #4974),
+# The containers are the swarm stack `ghidra` (stacks/ghidra, #4974),
 # deployed by Arcane from the admin workstation:
 #
-#   ghidra       the headless Ghidra REST service (analysis/ghidra/service)
+#   ghidra       the headless Ghidra REST service (ghidra/service)
 #   statictools  ssdeep/tlsh fuzzy hashing, lief, capa and floss (#138)
 #   revdeck      Rev·Deck, the analyst chat the worker drives (#4078)
 #   ollama-loopback  127.0.0.1:11434 -> the `llm` stack's Ollama (#3594)
@@ -24,8 +24,8 @@
 # existing /etc/default/honeypot-ghidra is never overwritten.
 #
 # Usage:
-#   sudo analysis/ghidra/install-analysis-host.sh          # check stack + worker
-#   analysis/ghidra/install-analysis-host.sh --containers-only
+#   sudo ghidra/install-analysis-host.sh          # check stack + worker
+#   ghidra/install-analysis-host.sh --containers-only
 #
 # Options:
 #   --containers-only  Only check that the ghidra stack answers, then stop.
@@ -48,8 +48,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 env_file=/etc/default/honeypot-ghidra
 target=/opt/honeypot-ghidra
 # Rev·Deck (#4078): the upstream commit the image is built from. The stack's
-# image (analysis/ghidra/revdeck-proxyfix/Dockerfile) and the legacy Compose
-# build pin the same commit; scripts/tests/test_3587_revdeck_image.py checks
+# image (ghidra/revdeck-proxyfix/Dockerfile) and the legacy Compose
+# build pin the same commit; tests/test_3587_revdeck_image.py checks
 # the Dockerfile against this line. Bump both together.
 # shellcheck disable=SC2034 # read by the test and the docs, not by this script
 REVDECK_REF="741520f4756f0e0758eba0faa0cd12a58220deca"
@@ -116,12 +116,12 @@ if [ "$HOST_FILES_ONLY" != 1 ]; then
 
   # ── Containers: the ghidra swarm stack (#4974) ──────────────────────────────
   # ghidra, statictools, revdeck and the Ollama relay on 127.0.0.1:11434 are
-  # the swarm stack `ghidra` (swarm/stacks/ghidra), deployed by Arcane from the
+  # the swarm stack `ghidra` (stacks/ghidra), deployed by Arcane from the
   # admin workstation with `ops/swarm/stackctl.py deploy ghidra`. Images come
   # from GHCR by digest; the model is the `llm` stack's Ollama. This script no
   # longer builds or starts containers: docker-compose.ghidra.yml is the legacy
   # rollback (every service behind the `legacy` profile, see
-  # swarm/stacks/ghidra/README.md). It checks that the stack answers on the
+  # stacks/ghidra/README.md). It checks that the stack answers on the
   # loopback ports the worker uses, and that the triage model is present.
   command -v docker >/dev/null 2>&1 || die "docker is required"
   command -v curl >/dev/null 2>&1 || die "curl is required (the readiness checks use it)"
@@ -131,7 +131,7 @@ if [ "$HOST_FILES_ONLY" != 1 ]; then
     echo "note: --no-gpu, --skip-pull and --stack-dir no longer apply: the containers are the ghidra stack" >&2
   fi
   docker service inspect ghidra_ghidra >/dev/null 2>&1 ||
-    die "the ghidra stack is not deployed; run ops/swarm/stackctl.py deploy ghidra from the admin workstation (swarm/stacks/ghidra/README.md)"
+    die "the ghidra stack is not deployed; run ops/swarm/stackctl.py deploy ghidra from the admin workstation (stacks/ghidra/README.md)"
 
   say "waiting for the ghidra stack to answer on 127.0.0.1"
   wait_for() {
@@ -152,12 +152,12 @@ if [ "$HOST_FILES_ONLY" != 1 ]; then
   wait_for statictools http://127.0.0.1:9091/v1/health
   wait_for revdeck http://127.0.0.1:19500/healthz
 
-  # The models live in the llm stack's volume (swarm/stacks/llm/README.md,
+  # The models live in the llm stack's volume (stacks/llm/README.md,
   # "Model volume"); its overlay has no egress, so nothing is pulled here.
   if curl -sf -m 10 http://127.0.0.1:11434/api/tags | grep -qF "\"name\":\"$MODEL\""; then
     echo "  model $MODEL is present"
   else
-    echo "warning: model $MODEL is not in the llm stack's Ollama; add it per swarm/stacks/llm/README.md" >&2
+    echo "warning: model $MODEL is not in the llm stack's Ollama; add it per stacks/llm/README.md" >&2
   fi
 
   if [ "$CONTAINERS_ONLY" = 1 ]; then
@@ -201,7 +201,7 @@ fi
 # #3974: the Ghidra service answers nothing but its health check without a
 # token. The worker leaves its queue intact until the file is there.
 if [ ! -s /etc/apiary/ghidra-service-token ]; then
-  echo "warning: /etc/apiary/ghidra-service-token is missing; create it per swarm/stacks/ghidra/README.md, \"Service tokens\"" >&2
+  echo "warning: /etc/apiary/ghidra-service-token is missing; create it per stacks/ghidra/README.md, \"Service tokens\"" >&2
 fi
 
 say "installing the worker into $target"
@@ -248,16 +248,16 @@ install -m 0644 -o root -g root \
 # a digest that disagrees with the manifest; installing it here is what makes
 # that disagreement visible without a manual poll.
 install -m 0644 -o root -g root \
-  "$here/../../llm-worker/docker-compose.synthetic-canary.yml" \
+  "$here/../llm-worker/docker-compose.synthetic-canary.yml" \
   "$target/models/llm-worker-synthetic-canary.yml"
 install -m 0644 -o root -g root \
   "$here/models/session-schema.json" "$target/models/session-schema.json"
 install -m 0644 -o root -g root \
-  "$here/../../docs/analysis/ghidra/models/approval-record.md" "$target/models/approval-record.md"
-install -m 0644 -o root -g root "$here/../../docs/analysis/ghidra/models/README.md" "$target/models/README.md"
+  "$here/../docs/ghidra/models/approval-record.md" "$target/models/approval-record.md"
+install -m 0644 -o root -g root "$here/../docs/ghidra/models/README.md" "$target/models/README.md"
 # The unit files point Documentation= at this, and it is the only description
 # of the result format an operator on the host can read.
-install -m 0644 -o root -g root "$here/../../docs/analysis/ghidra/DASHBOARD_INTEGRATION_PLAN.md" "$target/DASHBOARD_INTEGRATION_PLAN.md"
+install -m 0644 -o root -g root "$here/../docs/ghidra/DASHBOARD_INTEGRATION_PLAN.md" "$target/DASHBOARD_INTEGRATION_PLAN.md"
 
 if [ ! -e "$env_file" ]; then
   install -m 0644 -o root -g root "$here/worker/honeypot-ghidra.default.example" "$env_file"

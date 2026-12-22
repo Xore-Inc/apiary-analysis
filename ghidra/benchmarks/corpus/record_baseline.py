@@ -2,7 +2,7 @@
 #159's own acceptance criterion: "The selected #144 Rev·Deck model is
 recorded as the baseline on the new corpus."
 
-Deliberately does not touch analysis/ghidra/models/approved-models.json --
+Deliberately does not touch ghidra/models/approved-models.json --
 that file is #158's own governance artifact (model approval/requalification
 gates); this script only records a benchmark result against it, using the
 exact qualification_request parameters that file already specifies for the

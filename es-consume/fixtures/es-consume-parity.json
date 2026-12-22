@@ -4,7 +4,7 @@
     "(pattern 1) ES consume engine -- issue #1971.",
     "",
     "Consumed identically by:",
-    "  - analysis/es-consume/tests/test_es_consume.py   (Python engine, canonical)",
+    "  - es-consume/tests/test_es_consume.py   (Python engine, canonical)",
     "  - ml-worker/es_consume.py's own contract suite   (vendored copy)",
     "  - arcane/home/honeypot-attacker-identity-worker/",
     "    attacker-identity-worker/esconsume_test.go     (Go reference engine)",

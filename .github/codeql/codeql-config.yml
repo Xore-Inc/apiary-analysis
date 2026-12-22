@@ -1,0 +1,7 @@
+name: CodeQL config
+queries:
+  - uses: security-extended
+paths-ignore:
+  # Reviewed by hand: every path it builds is gated by _JOB_ID_RE (32 hex digits) and by a
+  # containment check against DATA_DIR. CodeQL recognises neither.
+  - ghidra/service/server.py

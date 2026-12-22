@@ -3,7 +3,7 @@
 # (a) referenced by a live-service manifest, (b) referenced only by a
 # manifest for a model no longer in any known roster, or (c) referenced by
 # nothing at all (orphaned from an interrupted pull). See
-# analysis/ghidra/models/BLOB-RETENTION-POLICY.md for how to read the
+# ghidra/models/BLOB-RETENTION-POLICY.md for how to read the
 # output and what to do with each class.
 #
 # Run from a host that can `docker exec` into the ghidra-ollama-1 container
@@ -13,14 +13,23 @@
 set -euo pipefail
 
 CONTAINER="${OLLAMA_CONTAINER:-ghidra-ollama-1}"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-APPROVED_MODELS="$REPO_ROOT/analysis/ghidra/models/approved-models.json"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+APPROVED_MODELS="$REPO_ROOT/ghidra/models/approved-models.json"
 
 # Extra roster files: one tag per line, '#' comments allowed. Pass paths as
 # args, e.g. the paused #1947 benchmark's models_all.txt/models_extra_all.txt
 # on the homeserver at /var/benchmarks/. Without any, only approved-models.json
-# and the live compose LLM_MODEL/VAULT_EMBEDDING_MODEL references are honored.
+# the workers' .env.example and the model of the running galah service are honored.
 ROSTER_FILES=("$@")
+
+# galah belongs to another repository, so ask the running service. Without its
+# model the audit would list a live model as prunable: stop instead.
+GALAH_MODEL="$(docker service inspect "${GALAH_SERVICE:-sensor-galah_galah}" \
+  --format '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' | sed -n 's/^LLM_MODEL=//p')"
+[ -n "$GALAH_MODEL" ] || {
+  echo "cannot read galah's LLM_MODEL from its swarm service" >&2
+  exit 1
+}
 
 live_tags() {
   python3 - "$APPROVED_MODELS" <<'PY'
@@ -32,14 +41,7 @@ for slot in d.get("slots", {}).values():
         print(tag)
 PY
   grep -h '^\s*LLM_MODEL=' "$REPO_ROOT/llm-worker/.env.example" 2>/dev/null | cut -d= -f2-
-  # CAUTION: this reads the live tag out of compose by pattern, not by
-  # parsing YAML. A quoting or line-wrapping change upstream makes the
-  # sed produce nothing, which drops a live model out of the "known" set
-  # and *over*-classifies it as prunable. That is harmless today because
-  # this script only reports and has no removal mode. It must not gain
-  # one without a test that fails when this extraction returns empty.
-  grep -h 'LLM_MODEL=' "$REPO_ROOT/arcane/home/honeypot-galah/compose.yml" 2>/dev/null |
-    sed -n 's/.*LLM_MODEL=\([^"]*\)".*/\1/p; s/.*LLM_MODEL=\([^[:space:]"]*\)$/\1/p'
+  echo "$GALAH_MODEL"
   grep -h '^\s*VAULT_EMBEDDING_MODEL=' "$REPO_ROOT/vault-worker/.env.example" 2>/dev/null | cut -d= -f2-
 }
 

@@ -7,7 +7,7 @@ stubs claims_mod._post_json so the probe never makes a network call, and
 checks both directions: identical adjudicator output across trials must
 report STABLE, and any differing trial must report UNSTABLE.
 
-Run: python analysis/ghidra/benchmarks/tests/test_probe_judge_repeat_stability.py
+Run: python ghidra/benchmarks/tests/test_probe_judge_repeat_stability.py
 """
 
 import importlib.util

@@ -24,8 +24,8 @@ from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "analysis" / "ghidra" / "benchmarks" / "probe-real-session-run.sh"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = REPO_ROOT / "ghidra" / "benchmarks" / "probe-real-session-run.sh"
 
 # MAX_CONTENT_CHARS defaults to 12000 chars; at ~4 chars/token for code-like
 # attacker command text that's ~3000 tokens of transcript alone, before the

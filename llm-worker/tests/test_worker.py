@@ -1095,7 +1095,7 @@ class GPUQueueVendoringTests(unittest.TestCase):
         # instead, same pattern as ghidra-worker.py's TRIAGE_SYSTEM
         # contract test.
         root = Path(__file__).resolve().parents[2]
-        canonical = (root / "analysis/gpu-queue/gpu_queue.py").read_text()
+        canonical = (root / "gpu-queue/gpu_queue.py").read_text()
         vendored = (root / "llm-worker/gpu_queue.py").read_text()
         self.assertEqual(canonical, vendored)
 
@@ -1103,9 +1103,7 @@ class GPUQueueVendoringTests(unittest.TestCase):
 class OllamaContractTests(unittest.TestCase):
     def test_default_model_matches_approved_session_slot(self):
         manifest = json.loads(
-            (
-                Path(__file__).resolve().parents[2] / "analysis/ghidra/models/approved-models.json"
-            ).read_text()
+            (Path(__file__).resolve().parents[2] / "ghidra/models/approved-models.json").read_text()
         )
         with patch.dict(os.environ, {}, clear=True):
             parsed = worker.Config.from_env()
@@ -1153,9 +1151,7 @@ class OllamaContractTests(unittest.TestCase):
             annotation, telemetry = client.analyze("fixture prompt", SessionAnalysis)
         request = fake_session.post.call_args.kwargs
         manifest = json.loads(
-            (
-                Path(__file__).resolve().parents[2] / "analysis/ghidra/models/approved-models.json"
-            ).read_text()
+            (Path(__file__).resolve().parents[2] / "ghidra/models/approved-models.json").read_text()
         )
         approved = manifest["slots"]["sessions"]["runtime_request"]
         # The benchmark's qualification request is deliberately larger than

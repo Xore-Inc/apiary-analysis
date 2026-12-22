@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 # Running this as a script puts its own directory on sys.path, but
-# analysis/ghidra/worker/tests/test_ghidra_worker.py loads it through an
+# ghidra/worker/tests/test_ghidra_worker.py loads it through an
 # importlib spec to check the approved contract, and that does not. Set the
 # path explicitly so the sibling module resolves either way.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -101,14 +101,14 @@ ENGINES = (ENGINE_LLAMACPP, ENGINE_OLLAMA, ENGINE_COLIBRI)
 
 # Where Ollama actually is, from this repo's own configuration rather than from
 # a guess about the workstation:
-#   * analysis/ghidra/docker-compose.ghidra.yml:81 publishes the ollama
+#   * ghidra/docker-compose.ghidra.yml:81 publishes the ollama
 #     service on 127.0.0.1:11434 *on the analysis host*, and docs/gpu-llm-
 #     analysis-worker.md:549 confirms the container `ghidra-ollama-1` is the one
 #     serving it (`docker port ghidra-ollama-1` -> 11434).
 #   * The benchmark does not run on the analysis host. It runs on the
 #     workstation and reaches that container through a forward; every other
 #     invocation of this harness already uses 11435 for exactly that:
-#     docs/analysis/ghidra/benchmarks/README.md:166, CLOSE2_SUMMARY.md:4
+#     docs/ghidra/benchmarks/README.md:166, CLOSE2_SUMMARY.md:4
 #     ("Ollama on homeserver via tunnel, 127.0.0.1:11435, version 0.32.13"),
 #     .issue-rosterslots.md:107 and .issue-tool-capability-probe.md:64
 #     ("Read-only against http://127.0.0.1:11435"), and serving.py's own
@@ -2766,9 +2766,9 @@ SESSIONS_NUM_PREDICT = 16000
 # container sets OLLAMA_KV_CACHE_TYPE=q8_0, which makes f16-sized context fit in
 # 1/1.88 the VRAM; at 18400 a 27B needs ~1.99 GiB of KV, so 24576 is ~2.66 GiB.
 # Both fit the 20475 MiB card, and qwen3:14b at context=32768 is already
-# measured loading at ~14.1 GB in analysis/ghidra/docker-compose.ghidra.yml, so
+# measured loading at ~14.1 GB in ghidra/docker-compose.ghidra.yml, so
 # this needs no container change. Measure with
-# analysis/ghidra/benchmarks/probe-gpu-capabilities.py before raising again.
+# ghidra/benchmarks/probe-gpu-capabilities.py before raising again.
 NUM_CTX = 24576
 
 # The slot -> budget table every call site reads, so "which slot gets how much"
@@ -4595,7 +4595,7 @@ def write_human_grades_template(
             "grading_contract_version": CODER_CONTRACT["contract_version"],
             "rubric_version": CODER_RUBRIC["rubric_version"],
             "run_id": writer.run.run_id,
-            "rubric_file": str(CODER_RUBRIC_PATH.relative_to(Path(__file__).resolve().parents[3])),
+            "rubric_file": str(CODER_RUBRIC_PATH.relative_to(Path(__file__).resolve().parents[2])),
             "rubric_sha256": CODER_CONTRACT["rubric_sha256"],
             "blind_review": True,
             "reviewer": {"id": None, "model_identity_visible": False},

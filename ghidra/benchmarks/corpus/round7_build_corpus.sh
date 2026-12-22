@@ -30,10 +30,10 @@ for ns in $RESOLVERS; do DNS_FLAGS+=(--dns "$ns"); done
 echo "container DNS: $RESOLVERS"
 docker run --name "$NAME" "${DNS_FLAGS[@]}" \
   -v "$REPO":/repo:ro -e PYTHONDONTWRITEBYTECODE=1 debian:trixie-slim \
-  bash -c 'cd /repo && bash analysis/ghidra/benchmarks/corpus/ci_verify.sh' 2>&1 | tail -25
+  bash -c 'cd /repo && bash ghidra/benchmarks/corpus/ci_verify.sh' 2>&1 | tail -25
 rm -rf "$OUT"
 docker cp "$NAME":/work/corpus "$OUT"
 docker rm "$NAME" >/dev/null
 echo "files: $(ls "$OUT" | wc -l)"
 echo "new-case files: $(ls "$OUT" | grep -c 'strcpy_note\|process_witness')"
-diff -q "$OUT/manifest.json" "$REPO/analysis/ghidra/benchmarks/corpus/manifest.json" && echo "manifest identical to the pinned repo copy"
+diff -q "$OUT/manifest.json" "$REPO/ghidra/benchmarks/corpus/manifest.json" && echo "manifest identical to the pinned repo copy"

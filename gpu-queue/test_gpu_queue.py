@@ -26,10 +26,10 @@ below pins the two sides against each other instead: every field path
 list_queue() puts into a query or sort must resolve inside
 ensure_index()'s own mapping payload. Divergence in either direction fails
 here, and the vendoring contract tests (llm-worker/tests/test_worker.py,
-analysis/ghidra/worker/tests/test_ghidra_worker.py) make that true for the
+ghidra/worker/tests/test_ghidra_worker.py) make that true for the
 vendored copies too by failing on any byte drift between them.
 
-Usage: analysis/gpu-queue/test_gpu_queue.py
+Usage: gpu-queue/test_gpu_queue.py
 """
 
 import contextlib

@@ -8,7 +8,7 @@ dispatches a per-family wire shape inside chat() so these models produce
 rankable answers instead of null-field artifacts, while prompts stay
 byte-identical to every other family.
 
-Run: python analysis/ghidra/benchmarks/tests/test_harmony_chat.py  (CI quality.yml)
+Run: python ghidra/benchmarks/tests/test_harmony_chat.py  (CI quality.yml)
 """
 
 import importlib.util

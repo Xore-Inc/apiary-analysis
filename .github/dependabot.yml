@@ -1,0 +1,50 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly, day: monday, time: "04:30", timezone: Europe/Berlin}
+    groups:
+      actions-compatible: {patterns: ["*"], update-types: [minor, patch]}
+    labels: [dependencies, github-actions]
+
+  # Our own base images move with base-pins.yml. A new Python version there is a
+  # deliberate change: capa and FLOSS (statictools) have no wheels for 3.15.
+  - package-ecosystem: docker
+    directories:
+      - /ghidra/service
+      - /ghidra/statictools
+      - /ghidra/revdeck-proxyfix
+      - /payload-analysis/yara
+      - /auth-events-worker
+      - /llm-worker
+      - /ml-worker
+      - /vault-worker
+    schedule: {interval: weekly, day: monday, time: "04:45", timezone: Europe/Berlin}
+    groups:
+      container-compatible: {patterns: ["*"], update-types: [minor, patch], group-by: dependency-name}
+    ignore:
+      - dependency-name: ghcr.io/xore-inc/*
+    labels: [dependencies, containers]
+
+  # A new pin needs a new lock: scripts/python-locks.sh --write.
+  # numpy moves only by hand, together with numba and llvmlite.
+  - package-ecosystem: pip
+    directory: /ml-worker
+    schedule: {interval: weekly, day: monday, time: "05:00", timezone: Europe/Berlin}
+    groups:
+      python-compatible: {patterns: ["*"], update-types: [minor, patch]}
+    ignore:
+      - dependency-name: numpy
+      - dependency-name: elasticsearch
+        update-types: ["version-update:semver-major"]
+    labels: [dependencies, python]
+
+  - package-ecosystem: pip
+    directories: [/auth-events-worker, /vault-worker, /llm-worker, /llm-bench, /sigma-image]
+    schedule: {interval: weekly, day: monday, time: "05:00", timezone: Europe/Berlin}
+    groups:
+      python-compatible: {patterns: ["*"], update-types: [minor, patch], group-by: dependency-name}
+    ignore:
+      - dependency-name: elasticsearch
+        update-types: ["version-update:semver-major"]
+    labels: [dependencies, python]

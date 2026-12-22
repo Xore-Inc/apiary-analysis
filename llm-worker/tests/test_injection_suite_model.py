@@ -168,9 +168,7 @@ def _http_get(url: str, timeout: int):
     return session.get(url, timeout=timeout, allow_redirects=False)
 
 
-APPROVED_MODELS = (
-    Path(__file__).resolve().parents[2] / "analysis" / "ghidra" / "models" / "approved-models.json"
-)
+APPROVED_MODELS = Path(__file__).resolve().parents[2] / "ghidra" / "models" / "approved-models.json"
 
 
 def approved_pin() -> dict[str, str]:

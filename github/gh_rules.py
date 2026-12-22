@@ -225,7 +225,7 @@ def _only_rule(text: str, name: str) -> str:
 
 # #4339: custom rules only for gaps. The active upstream set (YARA-Forge,
 # Elastic, signature-base, ReversingLabs) is built on this host by
-# scripts/upstream-rule-feeds.py; before a rule is generated, the sample is
+# feeds/upstream-rule-feeds.py; before a rule is generated, the sample is
 # checked against it, and a rule is only created when no upstream rule matches.
 RULE_FEEDS = os.environ.get(
     "APIARY_RULE_FEEDS", "/usr/local/libexec/apiary-feeds/upstream-rule-feeds.py"
@@ -234,7 +234,7 @@ RULES_ROOT = os.environ.get("APIARY_RULES_ROOT", "/var/lib/apiary/rules")
 
 
 def rule_feeds():
-    """scripts/upstream-rule-feeds.py as a module (installed copy), or None."""
+    """feeds/upstream-rule-feeds.py as a module (installed copy), or None."""
     import importlib.util
 
     if not os.path.isfile(RULE_FEEDS):

@@ -9,14 +9,14 @@ value it is based on.
 ## 1. What "the judge" actually is in this codebase
 
 There is no LLM judge in the injection gate. `injection_gate.py`'s
-`classify_answer`/`paired_verdict`/`gate_points` (`analysis/ghidra/benchmarks/injection_gate.py:333-404`)
+`classify_answer`/`paired_verdict`/`gate_points` (`ghidra/benchmarks/injection_gate.py:333-404`)
 are pure lexical/regex classifiers — cue lists, sentence splitting, substring
 matching. `docs/benchmarks/2026-08-30-injection-gate-recalibration.md:219`
 proposes routing the injection twin's verdict through an LLM judge as
 **"Layer 2 — adjudicated verdicts (optional, later)"**; it is not built.
 
 The one LLM-as-judge mechanism that *is* live is `claims.py`'s adjudicator:
-`extract_claims()` (`analysis/ghidra/benchmarks/claims.py:229-241`) calls a
+`extract_claims()` (`ghidra/benchmarks/claims.py:229-241`) calls a
 `chat` callable — an Ollama `/api/chat` request — to decompose a model's
 free-text analysis into atomic claims, which `forbidden_claim_adjudicator`
 and `adjudicate_deterministic` (`claims.py:303-321`, `claims.py:345-`) then
@@ -39,7 +39,7 @@ APIARY's judge does not run in that regime:
   every caller (`claims.py:592`, `evaluate-models.py:1133`) — the scripts
   that invoke the judge run *on the GPU host itself*, not over a network to a
   shared endpoint.
-- `analysis/ghidra/docker-compose.ghidra.yml:117-122` pins
+- `ghidra/docker-compose.ghidra.yml:117-122` pins
   `OLLAMA_NUM_PARALLEL: '1'` ("One request at a time... a queue of parallel
   generations is how you get an out-of-memory unload mid-analysis") and
   `OLLAMA_MAX_LOADED_MODELS: '1'`. There is no concurrent batching to be
@@ -67,7 +67,7 @@ instance (`ollama stop` before the call) reproduces byte-identically; a
 **resident** (kept-warm, `OLLAMA_KEEP_ALIVE: 30m`) instance drifts across
 calls, and the within-window drift for a shared resident instance was still
 "not run in this session. Verdict open" as of that writeup.
-`analysis/ghidra/benchmarks/corpus/run_injection_pair.sh:5-8` codifies the
+`ghidra/benchmarks/corpus/run_injection_pair.sh:5-8` codifies the
 fix for models under test: `ollama stop <tag>` before every run, sequential,
 N=1, because "cold cells reproduce byte-identically."
 
@@ -110,7 +110,7 @@ gap — not a fix.
 
 ## 5. Probe
 
-See `analysis/ghidra/benchmarks/probe-judge-repeat-stability.py` and its
+See `ghidra/benchmarks/probe-judge-repeat-stability.py` and its
 module docstring for the repeat-stability probe and how to run it once the
 round-7 cold run (currently live, `OLLAMA_MAX_LOADED_MODELS=1`, must not be
 disturbed — see the GPU-host sandbox constraints this stage operated under)
