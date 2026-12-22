@@ -54,7 +54,7 @@ jobs:
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >>"$GITHUB_ENV"
       - name: Install what the tests import
         run: |
-          uv pip install pytest pyyaml ty==1.5.0 \
+          uv pip install pytest pyyaml jsonschema==4.26.0 ty==1.5.0 \
             "$(grep -om1 'lief==[0-9.]*' ghidra/statictools/Dockerfile)" \
             -r llm-worker/requirements.txt -r auth-events-worker/requirements.txt -r vault-worker/requirements.txt
       - name: Every test except ml-worker's

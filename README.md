@@ -18,6 +18,7 @@ with its history; `APIARY-123` in a commit message means issue or pull request
 | `feeds/`, `sigma-image/` | upstream YARA, Sigma, knowledge and reputation feeds | |
 | `github/` | publishing a sample for analysis, off by default | |
 | `stacks/` | the Swarm stacks; `stacks/llm` is the Ollama that all of them share | |
+| `contract/` | run requests, states and result formats that the backend relies on | |
 | `pinned/` | pinned copies of files another repository owns | |
 
 Captured samples never leave the analysis host and are never run outside a
@@ -34,7 +35,7 @@ shfmt -i 2 -ci -w <script>
 scripts/python-locks.sh --write after a change to a requirements.txt
 ```
 
-Needed: Python 3.15 with `pytest`, `pyyaml` and `lief`, and the requirements of
+Needed: Python 3.15 with `pytest`, `pyyaml`, `jsonschema` and `lief`, and the requirements of
 `llm-worker`, `auth-events-worker` and `vault-worker`.
 
 ## Deploying
