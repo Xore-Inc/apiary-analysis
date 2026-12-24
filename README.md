@@ -45,6 +45,9 @@ every release. Log source `product: apiary`, `service: smtp` runs on the mail
 decoy's events. Fields: `SmtpCommand` (the recorded line), `SmtpEvent`
 (`envelope` for `MAIL FROM` and `RCPT TO`, `unknown-command` for a line that is
 no command) and `SmtpAfterMessage` (that session had delivered a message).
+`service: mqtt` runs on Zeek's subscribe records of the MQTT decoy; the only
+field is `Topic` (a requested topic filter, exact values only), and a session
+gives one detection however often it subscribes.
 
 ## Deploying
 

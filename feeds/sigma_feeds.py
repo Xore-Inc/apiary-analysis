@@ -142,6 +142,7 @@ TRAEFIK = {
     "cs-host": "url.domain",
 }
 SHELL = {"CommandLine": "process.command_line"}
+MQTT = {"Topic": "zeek.topics"}
 # The ingest pipeline copies the envelope line here; honeypot.* is flattened.
 SMTP = {
     "SmtpCommand": "process.command_line",
@@ -192,6 +193,25 @@ def targets_for(logsource: dict) -> list[dict]:
                 "index": "honeypot-v2-*",
                 "filter": {"term": {"event.sensor": "mailoney"}},
                 "fields": SMTP,
+            }
+        )
+    elif product == "apiary" and service == "mqtt":
+        # Zeek writes a subscribe record when the broker's acknowledgment is
+        # seen. A session with several of them is one finding.
+        out.append(
+            {
+                "name": "mqtt",
+                "index": "zeek-v1-*",
+                "filter": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"event.category": "mqtt_subscribe"}},
+                            {"term": {"zeek.action": "MQTT::SUBSCRIBE"}},
+                        ]
+                    }
+                },
+                "fields": MQTT,
+                "one_per": "zeek.uid",
             }
         )
     elif product == "zeek" and service:
@@ -536,6 +556,7 @@ def sigma_build(root: str) -> dict:
                             "target": target["name"],
                             "index": target["index"],
                             "filter": target["filter"],
+                            "one_per": target.get("one_per"),
                             "query": q,
                         }
                     )
@@ -716,6 +737,8 @@ EXCERPT_FIELDS = (
     "zeek.user_agent",
     "zeek.host",
     "zeek.query",
+    "zeek.topics",
+    "zeek.granted_qos_level",
     "http.request.method",
 )
 
@@ -738,9 +761,11 @@ def _get(doc: dict, dotted: str):
 
 
 def detection_id(q: dict, hit: dict) -> str:
-    return hashlib.sha256(f"{q['rule']['id']}|{hit['_index']}|{hit['_id']}".encode()).hexdigest()[
-        :32
-    ]
+    """One detection per rule and event; per rule and value of the target's
+    one_per field (a session) where it has one."""
+    group = _get(hit.get("_source") or {}, q["one_per"]) if q.get("one_per") else None
+    key = group or f"{hit['_index']}|{hit['_id']}"
+    return hashlib.sha256(f"{q['rule']['id']}|{key}".encode()).hexdigest()[:32]
 
 
 def detection_doc(q: dict, hit: dict, release: str) -> tuple[str, dict]:

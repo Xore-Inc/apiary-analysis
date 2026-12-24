@@ -1,0 +1,29 @@
+title: Subscription to every topic of the MQTT broker decoy
+id: ca3b1f0e-7c52-4f6b-9a2d-4d1c0c9e8a57
+status: experimental
+description: >
+  A client asked for the whole topic tree or the broker's internal topics. That
+  collects everything the broker holds, not one device's data. The source event
+  shows the topics and the broker's answer (granted_qos_level 128 means refused).
+  A subscription the broker never acknowledged leaves no record, and neither do
+  MQTT over TLS or versions the Zeek analyzer does not read.
+references:
+  - https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html
+author: APIARY
+date: 2026-12-24
+tags:
+  - attack.collection
+logsource:
+  product: apiary
+  service: mqtt
+detection:
+  selection:
+    Topic:
+      - '#'
+      - '+/#'
+      - '+/+/#'
+      - '$SYS/#'
+  condition: selection
+falsepositives:
+  - An operator's test client or an inventory tool can subscribe broadly
+level: informational

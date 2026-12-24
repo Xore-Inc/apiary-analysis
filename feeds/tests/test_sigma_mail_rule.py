@@ -47,10 +47,9 @@ class MailRuleTest(unittest.TestCase):
 
     def test_the_rule_is_loaded_and_installed(self):
         rules = feeds.load_rules("/nonexistent", Urf())
-        self.assertEqual(
-            [(package, name, origin) for package, name, _, origin in rules],
-            [("apiary_repo", rule.name, "apiary/custom") for rule in (RULE, AFTER)],
-        )
+        loaded = [(package, name, origin) for package, name, _, origin in rules]
+        for rule in (RULE, AFTER):
+            self.assertIn(("apiary_repo", rule.name, "apiary/custom"), loaded)
         installer = (HERE.parent / "install-upstream-feeds.sh").read_text()
         self.assertIn('"$here"/sigma-rules/*.yml', installer)
 
