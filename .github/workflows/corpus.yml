@@ -33,5 +33,5 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/w" -w /w debian:trixie-slim \
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/w" -w /w debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 \
             ghidra/benchmarks/corpus/ci_verify.sh
