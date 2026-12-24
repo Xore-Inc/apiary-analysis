@@ -2,8 +2,7 @@
 """Repeat-stability probe for claims.py's LLM-as-judge adjudicator (#3077).
 
 Not a task-accuracy benchmark, and not a test of the paper at
-arXiv:2609.04198 (shared multi-tenant serving instability) -- see
-docs/benchmarks/2026-09-08-judge-trust-applicability.md for why that paper's
+arXiv:2609.04198 (shared multi-tenant serving instability): that paper's
 own mechanism does not apply here (single Ollama instance, OLLAMA_NUM_PARALLEL=1,
 no concurrent batch to be unstable across).
 

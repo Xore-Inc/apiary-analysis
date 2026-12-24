@@ -15,7 +15,7 @@
 > sources, ES layout, dashboard SSE pattern),
 > [`honeypot-network-isolation.md`](https://github.com/Xore-Inc/APIARY/blob/main/docs/honeypot-network-isolation.md) (zone model).
 > **Backend choice:** this guide assumes Ollama throughout (§4, §6). See
-> [`llm-inference-backend-comparison.md`](llm-inference-backend-comparison.md)
+> [Decisions](https://github.com/Xore-Inc/APIARY/blob/main/docs/understand/decisions.md)
 > (#598) for why that assumption was kept for now, and what would need to
 > change if it didn't.
 > **Setting up GPU passthrough itself?** See
