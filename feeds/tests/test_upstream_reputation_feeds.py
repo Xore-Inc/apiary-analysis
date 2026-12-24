@@ -326,8 +326,8 @@ def test_a_pass_looks_up_only_allowed_indicators_caches_and_never_sends_a_secret
                     },
                     {},
                 )
-            if host == "www.virustotal.com":
-                return 404, {"error": {"code": "NotFoundError"}}, {}
+            if host == "www.virustotal.com" and url.endswith("/overall_quotas"):
+                return 200, _allowance(10), {}
             if host == "malshare.com":
                 return 200, {"SHA256": SHA, "F_TYPE": "PE32", "SOURCES": ["a"]}, {}
             if host == "internetdb.shodan.io":
@@ -358,18 +358,21 @@ def test_a_pass_looks_up_only_allowed_indicators_caches_and_never_sends_a_secret
         assert "evil.example.net/a" not in joined and "http%3A" not in joined, "URLs are never sent"
         assert not any("scan" in u for u in urls)
         paths = [urlsplit(u).path for u in urls]
-        assert (
-            "/api/v3/ip_addresses/8.8.4.4" in paths
-            and "/api/v3/files/" + SHA in paths
-            and "/api/v3/domains/evil.example.net" in paths
+        assert "/api/v3/files/" + SHA in paths
+        assert not any("ip_addresses" in p or "/domains/" in p for p in paths), (
+            "VirusTotal is asked about files only"
         )
         assert any(
             urlsplit(u).hostname == "malshare.com" and "action=details" in u and SHA in u
             for u in urls
         ) and not any("getfile" in u for u in urls)
         assert all(c[2] is None for c in fake.calls), "every call is a GET, no body"
+        # VirusTotal's allowance endpoint names the account by its key; no
+        # other request carries one in its URL.
+        keyless = [u for u in urls if not u.endswith("/overall_quotas")]
+        assert len(urls) - len(keyless) == 1
         for secret in ("ABUSE-KEY-0001", "VT-KEY-000002"):
-            assert not any(secret in u for u in urls), "keys travel in headers, not URLs"
+            assert not any(secret in u for u in keyless), "keys travel in headers, not URLs"
         assert any("ABUSE-KEY-0001" in v for c in fake.calls for v in c[1].values())
         dump = (
             json.dumps(rep)
@@ -768,3 +771,297 @@ def test_a_feed_download_retries_a_stall_or_a_5xx_but_not_a_4xx():
         assert len(calls) == urf.FEED_ATTEMPTS
     finally:
         urf.http, urf._sleep = old_http, old_sleep
+
+
+def _ips(start, count, priority):
+    return [{"type": "ip", "value": f"8.8.{start}.{i}", "priority": priority} for i in range(count)]
+
+
+def _found_nothing():
+    return Fake(lambda url, n: (404, {}, {}))
+
+
+def _asked(fake):
+    return [urlsplit(url).query.split("ipAddress=")[1].split("&")[0] for url, _, _ in fake.calls]
+
+
+def test_a_share_of_the_budget_goes_to_the_longest_waiting_and_either_order_borrows():
+    # APIARY#4657: by priority alone a quiet address is never reached while busy
+    # ones keep arriving.
+    saved = dict(urf.PROVIDERS["abuseipdb"])
+    urf.PROVIDERS["abuseipdb"].update(limit=10, interval=0.0)
+    try:
+        for share, quiet in (("0", 0), ("0.2", 2), ("1", 10)):
+            clock = Clock()
+            with tempfile.TemporaryDirectory() as d:
+                kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+                db = urf.open_db(d)
+                urf.enqueue(db, _ips(1, 20, 1), clock.t - 3600, set(), set(), {"abuseipdb"})
+                urf.enqueue(db, _ips(2, 20, 100), clock.t, set(), set(), {"abuseipdb"})
+                db.close()
+                fake = _found_nothing()
+                urf.http, old = fake, urf.http
+                try:
+                    urf.lookup_pass(
+                        d,
+                        None,
+                        3600,
+                        {"abuseipdb"},
+                        kd,
+                        sleep=clock.sleep,
+                        clock=clock,
+                        shares=urf.wait_shares(share),
+                    )
+                finally:
+                    urf.http = old
+                asked = _asked(fake)
+                assert len(asked) == 10, "the same budget whatever the share"
+                assert sum(a.startswith("8.8.1.") for a in asked) == quiet, share
+        # Nothing has waited longer than anything else: the whole budget is used.
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as d:
+            kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+            fake = _found_nothing()
+            run_pass(d, kd, _ips(2, 20, 100), fake, clock, only={"abuseipdb"})
+            assert len(fake.calls) == 10
+    finally:
+        urf.PROVIDERS["abuseipdb"].update(saved)
+
+
+def test_shares_are_configurable_per_provider():
+    shares = urf.wait_shares("0.1,crowdsec=0.5")
+    assert shares["abuseipdb"] == 0.1 and shares["crowdsec"] == 0.5
+    assert urf.wait_shares("")["otx"] == urf.WAIT_SHARE
+    for bad in ("2", "nobody=0.1", "x", "-0.1"):
+        try:
+            urf.wait_shares(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_expiry_writes_no_verdict_and_is_counted():
+    clock = Clock()
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        urf.enqueue(db, _ips(1, 3, 1), clock.t, set(), set(), {"abuseipdb"})
+        later = clock.t + 8 * 86400
+        urf.enqueue(db, [], later, set(), set(), {"abuseipdb"})
+        urf.enqueue(db, [], later, set(), set(), {"abuseipdb"})
+        assert urf.used(db, "abuseipdb:expired", "week", later) == 3
+        assert db.execute("SELECT COUNT(*) FROM queue").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM cache").fetchone()[0] == 0
+
+
+class Composite:
+    """Answers composite pages over a fixed list of addresses."""
+
+    def __init__(self, ips):
+        self.ips, self.bodies = ips, []
+
+    def req(self, method, path, body):
+        self.bodies.append(body)
+        agg = body["aggs"]["v"]["composite"]
+        rest = [i for i in self.ips if i > agg.get("after", {}).get("ip", "")]
+        page = rest[: agg["size"]]
+        out = {"buckets": [{"key": {"ip": i}, "doc_count": 1} for i in page]}
+        if page:
+            out["after_key"] = {"ip": page[-1]}
+        return {"aggregations": {"v": out}}
+
+
+def test_the_rare_sweep_reads_a_closed_slice_page_by_page_and_then_the_next():
+    es = Composite([f"8.8.4.{i}" for i in range(1, 6)])
+    now = 1_800_000_000.0
+    seen, cursor = [], {}
+    for _ in range(3):
+        page, cursor = urf.rare_addresses(es, cursor, 2, now)
+        seen += [b["key"]["ip"] for b in page]
+    assert seen == es.ips and cursor["after"] is None
+    ranges = [b["query"]["bool"]["filter"][0]["range"]["@timestamp"] for b in es.bodies]
+    assert ranges == [{"gte": urf.iso(now - 86400), "lt": urf.iso(now - 900)}] * 3
+    _, later = urf.rare_addresses(es, cursor, 2, now + 3600)
+    assert later["from"] == cursor["to"] and later["to"] == urf.iso(now + 2700)
+    # A cursor left behind for weeks starts no further back than the queue keeps.
+    _, stale = urf.rare_addresses(es, {"to": urf.iso(now - 90 * 86400)}, 2, now)
+    assert stale["from"] == urf.iso(now - 7 * 86400)
+    # No closed time since the last slice: no search.
+    before = len(es.bodies)
+    assert urf.rare_addresses(es, {"to": urf.iso(now - 900)}, 2, now)[0] == []
+    assert len(es.bodies) == before
+
+
+def test_the_sweep_moves_on_only_after_its_addresses_are_queued():
+    clock = Clock()
+    cursor = {"from": "a", "to": "b", "after": {"ip": "8.8.1.0"}}
+    with tempfile.TemporaryDirectory() as d:
+        kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+        cpath = Path(d, "candidates.json")
+        cpath.write_text(json.dumps({"candidates": _ips(1, 2, 1), "rare_cursor": cursor}))
+        real = urf.enqueue
+
+        def dies(*a, **k):
+            raise OSError("restart")
+
+        urf.enqueue = dies
+        try:
+            urf.lookup_pass(d, str(cpath), 0, None, kd, sleep=clock.sleep, clock=clock)
+        except OSError:
+            pass
+        finally:
+            urf.enqueue = real
+        assert not Path(d, "rare-cursor.json").exists()
+        urf.lookup_pass(d, str(cpath), 0, None, kd, sleep=clock.sleep, clock=clock)
+        assert json.loads(Path(d, "rare-cursor.json").read_text()) == cursor
+
+
+def test_candidates_holds_the_quiet_page_before_the_busiest_list():
+    class Es(Composite):
+        def req(self, method, path, body):
+            aggs = body["aggs"]["v"]
+            if "composite" in aggs:
+                return super().req(method, path, body)
+            busy = [{"key": "8.8.4.1", "doc_count": 900}]
+            return {
+                "aggregations": {
+                    "v": {"buckets": busy if aggs["terms"]["field"] == "source.ip" else []}
+                }
+            }
+
+    old = urf.K.es_from_env
+    urf.K.es_from_env = lambda: Es(["10.0.0.1", "8.8.4.1", "8.8.4.2"])
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "candidates.json")
+            assert urf.main(["candidates", "--root", d, "--out", out]) == 0
+            data = json.loads(Path(out).read_text())
+    finally:
+        urf.K.es_from_env = old
+    assert [(c["value"], c["priority"]) for c in data["candidates"]] == [
+        ("8.8.4.1", 1),
+        ("8.8.4.2", 1),
+        ("8.8.4.1", 900),
+    ]
+    assert data["rare_cursor"]["after"] is None
+
+
+def _allowance(n):
+    return {"data": {"api_requests_daily": {"user": {"allowed": n, "used": 0}}}}
+
+
+def _sha(i):
+    return f"{i:064x}"
+
+
+def _vt(d, fake, cands, clock):
+    kd = keydir(d, **{"virustotal-api-key": "VT-KEY-000002"})
+    saved = urf.PROVIDERS["virustotal"]["interval"]
+    urf.PROVIDERS["virustotal"]["interval"] = 0.0
+    try:
+        run_pass(d, kd, cands, fake, clock, only={"virustotal"})
+    finally:
+        urf.PROVIDERS["virustotal"]["interval"] = saved
+    return json.loads(Path(d, "status", "virustotal.json").read_text())
+
+
+def _files(fake):
+    return [urlsplit(u).path.rsplit("/", 1)[1] for u, _, _ in fake.calls if "/files/" in u]
+
+
+def _vt_answers(allowance):
+    def script(url, n):
+        if url.endswith("/overall_quotas"):
+            return allowance
+        return 404, {}, {}
+
+    return Fake(script)
+
+
+def _hashes(clock, count):
+    return [
+        {"type": "sha256", "value": _sha(i), "priority": 1000 - i, "first_seen": clock.t - 1000 + i}
+        for i in range(count)
+    ]
+
+
+def test_virustotal_stops_at_the_providers_allowance_newest_unknown_first():
+    clock = Clock()
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        # Another source already knows the newest file.
+        db.execute(
+            "INSERT INTO cache VALUES(?,?,?,?,?,?,?,?)",
+            ("malshare", _sha(19), "sha256", clock.t, clock.t + 99999, 1, "malicious", "{}"),
+        )
+        db.commit()
+        db.close()
+        fake = _vt_answers((200, _allowance(10), {}))
+        st = _vt(d, fake, _hashes(clock, 20), clock)
+        assert _files(fake) == [_sha(i) for i in range(18, 8, -1)]
+        assert st["quota"]["limit"] == 10 and st["quota"]["limit_from"] == "provider"
+        assert st["quota"]["remaining"] == 0 and st["types"] == ["sha256"]
+        # Same day, same candidates: nothing more, and no file is asked twice.
+        _vt(d, fake, _hashes(clock, 20), clock)
+        assert len(_files(fake)) == 10
+        assert sum(u.endswith("/overall_quotas") for u, _, _ in fake.calls) == 1
+        clock.t += 86400
+        _vt(d, fake, _hashes(clock, 0), clock)
+        assert len(set(_files(fake))) == len(_files(fake)) == 20
+
+
+def test_virustotal_follows_a_changed_allowance_and_assumes_ten_without_an_answer():
+    for answer, limit, origin in (
+        ((200, _allowance(3), {}), 3, "provider"),
+        ((200, _allowance(100000), {}), 480, "provider"),
+        ((403, {}, {}), 10, "assumed"),
+        ((200, {"data": "unexpected"}, {}), 10, "assumed"),
+    ):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as d:
+            fake = _vt_answers(answer)
+            st = _vt(d, fake, _hashes(clock, 20), clock)
+            assert (st["quota"]["limit"], st["quota"]["limit_from"]) == (limit, origin), answer
+            assert len(_files(fake)) == min(limit, 20)
+            assert "VT-KEY" not in json.dumps(st)
+
+
+def test_queued_addresses_and_names_end_unlooked_up_without_a_verdict():
+    clock = Clock()
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        for value, itype in (("8.8.4.4", "ip"), ("evil.example.net", "domain")):
+            db.execute(
+                "INSERT INTO queue VALUES(?,?,?,?,?,0,0)",
+                ("virustotal", value, itype, 5.0, clock.t),
+            )
+        db.execute(
+            "INSERT INTO cache VALUES(?,?,?,?,?,?,?,?)",
+            ("virustotal", "8.8.8.8", "ip", clock.t, clock.t + 999, 1, "clean", "{}"),
+        )
+        db.commit()
+        db.close()
+        fake = _vt_answers((200, _allowance(10), {}))
+        _vt(d, fake, _ips(1, 2, 1), clock)
+        assert _files(fake) == [] and all(u.endswith("/overall_quotas") for u, _, _ in fake.calls)
+        db = urf.open_db(d)
+        assert db.execute("SELECT COUNT(*) FROM queue").fetchone()[0] == 0
+        assert db.execute("SELECT indicator, verdict FROM cache").fetchall() == [
+            ("8.8.8.8", "clean")
+        ]
+
+
+def test_a_failed_allowance_request_reports_nothing_of_its_url(capsys):
+    def fails(url, **_):
+        raise ValueError("bad request " + url)
+
+    clock = Clock()
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        old, urf.http = urf.http, fails
+        try:
+            urf.read_allowance(db, "virustotal", "VT-KEY-000002", clock.t)
+        finally:
+            urf.http = old
+        assert urf.daily_limit(db, "virustotal", clock.t) == (10, "assumed")
+        out = capsys.readouterr()
+        assert "VT-KEY" not in out.out + out.err + "".join(db.iterdump())
