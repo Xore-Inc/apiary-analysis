@@ -4,6 +4,10 @@ homeserver	/etc/systemd/system/apiary-feeds-daily.service	feeds/apiary-feeds-dai
 homeserver	/etc/systemd/system/apiary-feeds-daily.timer	feeds/apiary-feeds-daily.timer
 homeserver	/etc/systemd/system/apiary-feeds-weekly.service	feeds/apiary-feeds-weekly.service
 homeserver	/etc/systemd/system/apiary-feeds-weekly.timer	feeds/apiary-feeds-weekly.timer
+homeserver	/etc/systemd/system/apiary-reputation-lookup.service	feeds/apiary-reputation-lookup.service
+homeserver	/etc/systemd/system/apiary-reputation-lookup.timer	feeds/apiary-reputation-lookup.timer
+homeserver	/etc/systemd/system/apiary-sigma-run.service	feeds/apiary-sigma-run.service
+homeserver	/etc/systemd/system/apiary-sigma-run.timer	feeds/apiary-sigma-run.timer
 homeserver	/etc/systemd/system/honeypot-ghidra-worker.path	ghidra/worker/honeypot-ghidra-worker.path
 homeserver	/etc/systemd/system/honeypot-ghidra-worker.service	ghidra/worker/honeypot-ghidra-worker.service
 homeserver	/etc/systemd/system/honeypot-github-collect.service	github/honeypot-github-collect.service
@@ -32,6 +36,9 @@ homeserver	/opt/honeypot-ghidra/worker/sigma_events.py	ghidra/worker/sigma_event
 homeserver	/opt/honeypot-ghidra/worker/sigma_lint.py	ghidra/worker/sigma_lint.py
 homeserver	/opt/honeypot-ghidra/worker/static_stages.py	ghidra/worker/static_stages.py
 homeserver	/usr/local/libexec/apiary-feeds/apiary-feeds-run.sh	feeds/apiary-feeds-run.sh
+homeserver	/usr/local/libexec/apiary-feeds/sigma-rules/mqtt_broad_subscription.yml	feeds/sigma-rules/mqtt_broad_subscription.yml
+homeserver	/usr/local/libexec/apiary-feeds/sigma-rules/smtp_address_command_substitution.yml	feeds/sigma-rules/smtp_address_command_substitution.yml
+homeserver	/usr/local/libexec/apiary-feeds/sigma-rules/smtp_line_after_message.yml	feeds/sigma-rules/smtp_line_after_message.yml
 homeserver	/usr/local/libexec/apiary-feeds/sigma_feeds.py	feeds/sigma_feeds.py
 homeserver	/usr/local/libexec/apiary-feeds/upstream-knowledge-sync.py	feeds/upstream-knowledge-sync.py
 homeserver	/usr/local/libexec/apiary-feeds/upstream-reputation-feeds.py	feeds/upstream-reputation-feeds.py

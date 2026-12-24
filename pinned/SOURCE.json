@@ -2,7 +2,7 @@
   "agent-intrusion-corpus.jsonl": {
     "repo": "Xore-Inc/APIARY",
     "path": "arcane/home/honeypot-agent-intrusion-worker/analysis/agent-intrusion-corpus/corpus.jsonl",
-    "commit": "497063fe279cd2413e93444612541004675cedd0",
-    "sha256": "139fa44041eee83b0fbb43af890d8453fb1544a1b1c7b5c30bfac55c6ee5a87f"
+    "commit": "cea08c4408c6b6cd8526c9a274dfefb8c7ed205b",
+    "sha256": "39304a77d619d2672e4524387203af618ed007df64a814d08d1e01a3ad61c654"
   }
 }

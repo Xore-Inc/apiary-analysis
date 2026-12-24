@@ -4,7 +4,7 @@
 > lives at `payload-analysis/yara/` — moved
 > there by #1502 when the honeypot-payload-analysis stack became
 > self-contained. Every path below is relative to that directory, and
-> compose commands run from `arcane/home/honeypot-payload-analysis/`.
+> the scanner runs in the stack `payload-analysis` (`stacks/payload-analysis`).
 > `payload-analysis/yara/check-corpus.sh` knows both locations already.
 
 A networkless, non-executing scanner over hash-addressed captures. `scanner.py`
@@ -37,14 +37,10 @@ skips cleanly if nothing has been vendored.
 payload-analysis/yara/sync-yara.sh   # --dry-run to see what would change
 ```
 
-Needs `yara` or `yarac` on PATH; it refuses to run without one. Then rebuild the
-sidecar so the new rules are actually loaded. Compose resolves the service name
-only from inside the stack directory:
-
-```bash
-cd arcane/home/honeypot-payload-analysis
-docker compose build yara-scanner && docker compose up -d yara-scanner
-```
+Needs `yara` or `yarac` on PATH; it refuses to run without one. The new rules
+are loaded once the merged change is built, pinned in
+`stacks/payload-analysis/stack.yml` and deployed. The scanner then reads every
+stored capture again, which takes hours.
 
 ### Why files get dropped
 

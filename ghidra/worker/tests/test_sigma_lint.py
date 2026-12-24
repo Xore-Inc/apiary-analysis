@@ -19,7 +19,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+sys.path[:0] = [str(HERE.parent), str(HERE)]  # python -I leaves the script's folder out
+import hermetic  # noqa: E402, F401 - closes every live default (#4172)
+
 os.environ.setdefault("HOME", "/tmp")
 import sigma_lint  # noqa: E402
 
