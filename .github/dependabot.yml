@@ -27,7 +27,7 @@ updates:
       - dependency-name: xore-inc/*
     labels: [dependencies, containers]
 
-  # A new pin needs a new lock: scripts/python-locks.sh --write.
+  # A new pin needs a new lock: apiary-build's tools/python-locks.sh --write.
   # numpy moves only by hand, together with numba and llvmlite.
   - package-ecosystem: pip
     directory: /ml-worker
