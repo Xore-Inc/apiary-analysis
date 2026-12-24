@@ -1589,24 +1589,33 @@ PROVIDERS: dict[str, dict] = {
     },
     "virustotal": {
         "key": "virustotal-api-key",
-        "types": ("ip", "sha256", "domain"),
+        "types": ("sha256",),
         "interval": 15.5,
+        # A ceiling of our own. What counts is the key's daily allowance, which
+        # the pass reads from the provider once a day (quota_url); until it has
+        # an answer it assumes `assumed`. The account id in that URL is the key
+        # itself: never log or store the URL.
         "limit": 480,
+        "assumed": 10,
+        "quota_url": "https://www.virustotal.com/api/v3/users/{key}/overall_quotas",
+        # Newest files first, those another source already knows last.
+        "newest_first": True,
         "window": "day",
         "ttl": 7 * 86400,
         "neg_ttl": 2 * 86400,
         "api": "v3",
-        "upstream": "VirusTotal public API (4 requests/min, 500/day; lookups only)",
+        "upstream": "VirusTotal public API (file checksums only; lookups, never uploads)",
         "parse": p_virustotal,
         "licence": {
             "name": "VirusTotal API terms (public API: non-commercial, no automated bulk submission)",
             "url": "https://docs.virustotal.com/docs/terms-of-service",
         },
         "request": lambda t, v, k: (
-            f"https://www.virustotal.com/api/v3/{ {'ip': 'ip_addresses', 'sha256': 'files', 'domain': 'domains'}[t] }/{urllib.parse.quote(v)}",
+            f"https://www.virustotal.com/api/v3/files/{urllib.parse.quote(v)}",
             {"x-apikey": k, "Accept": "application/json"},
         ),
-        "validate": ("ip", "8.8.8.8"),
+        # The EICAR test file's checksum.
+        "validate": ("sha256", "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"),
         "not_found_ok": True,
     },
     "hybrid-analysis": {
@@ -1969,6 +1978,12 @@ def save_cursor(candidates_path: str) -> None:
     os.replace(path + ".tmp", path)
 
 
+def priority_for(spec: dict, candidate: dict, ts: float) -> float:
+    if spec.get("newest_first"):
+        return float(candidate.get("first_seen") or ts)
+    return float(candidate.get("priority", 1))
+
+
 def enqueue(
     db,
     candidates: list[dict],
@@ -1998,7 +2013,7 @@ def enqueue(
             db.execute(
                 "INSERT INTO queue(source, indicator, itype, priority, queued_at, next_try) VALUES(?,?,?,?,?,0) "
                 "ON CONFLICT(source, indicator) DO UPDATE SET priority=excluded.priority",
-                (name, v, t, float(c.get("priority", 1)), ts),
+                (name, v, t, priority_for(spec, c, ts), ts),
             )
             n += 1
     # Expiry only drops the request. It never writes a verdict. The number
@@ -2015,12 +2030,51 @@ def enqueue(
     return n
 
 
+def daily_limit(db, name: str, ts: float) -> tuple[int, str]:
+    """The window's budget and where it comes from: our own figure, or the
+    provider's allowance where it can be asked (never above our figure)."""
+    spec = PROVIDERS[name]
+    if "quota_url" not in spec:
+        return spec["limit"], "configured"
+    row = db.execute(
+        "SELECT n FROM usage WHERE source=? AND day>=? AND n>=0 ORDER BY day DESC LIMIT 1",
+        (f"{name}:allowed", day_of(ts - 7 * 86400)),
+    ).fetchone()
+    if row:
+        return min(int(row[0]), spec["limit"]), "provider"
+    return min(spec["assumed"], spec["limit"]), "assumed"
+
+
+def read_allowance(db, name: str, key: str, ts: float) -> None:
+    """Asks the provider for the daily allowance, once a day. The answer (or
+    -1 when there is none) is kept under "<source>:allowed". Nothing of the
+    request is ever reported: its URL holds the key."""
+    source, day = f"{name}:allowed", day_of(ts)
+    if db.execute("SELECT 1 FROM usage WHERE source=? AND day=?", (source, day)).fetchone():
+        return
+    allowed = -1
+    try:
+        url = PROVIDERS[name]["quota_url"].replace("{key}", urllib.parse.quote(key, safe=""))
+        r = http(
+            url, headers={"x-apikey": key, "Accept": "application/json"}, timeout=45, keyed=True
+        )
+        if r.status == 200:
+            quota = r.json()["data"]["api_requests_daily"]
+            value = quota.get("user", quota)["allowed"]
+            if isinstance(value, int) and value >= 0:
+                allowed = value
+    except Exception:  # noqa: BLE001, S110 - an exception text may name the URL
+        pass
+    db.execute("INSERT INTO usage(source, day, n) VALUES(?,?,?)", (source, day, allowed))
+    db.commit()
+
+
 def quota_exhausted(db, name: str, ts: float) -> bool:
     """Out of budget for now: the window's limit is spent, or the provider said so today."""
     spec = PROVIDERS[name]
-    return used(db, name, spec["window"], ts) >= spec["limit"] or get_state(db, name)[
-        "exhausted_day"
-    ] == day_of(ts)
+    return used(db, name, spec["window"], ts) >= daily_limit(db, name, ts)[0] or get_state(
+        db, name
+    )["exhausted_day"] == day_of(ts)
 
 
 def resumes(spec: dict, ts: float) -> str:
@@ -2036,16 +2090,18 @@ def quota_row(db, name: str, ts: float) -> dict:
     spec = PROVIDERS[name]
     st = get_state(db, name)
     u = used(db, name, spec["window"], ts)
+    limit, limit_from = daily_limit(db, name, ts)
     try:
         rate = json.loads(st["rate"] or "{}")
     except ValueError:
         rate = {}
     return {
         "window": spec["window"],
-        "limit": spec["limit"],
+        "limit": limit,
+        **({"limit_from": limit_from} if "quota_url" in spec else {}),
         **({"day_cap": spec["day_cap"]} if spec.get("day_cap") else {}),
         "used": u,
-        "remaining": max(0, spec["limit"] - u),
+        "remaining": max(0, limit - u),
         "interval_s": spec["interval"],
         "provider_limit": rate or None,
         "backoff_until": iso(st["backoff_until"]) if st["backoff_until"] > ts else None,
@@ -2099,6 +2155,12 @@ def do_lookup(
 _PICK = "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
 BUSIEST_FIRST = _PICK + "priority DESC, queued_at ASC LIMIT 1"
 OLDEST_FIRST = _PICK + "queued_at ASC, priority DESC LIMIT 1"
+# priority is the first sighting here; what another source already found is last.
+NEWEST_UNKNOWN_FIRST = (
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
+    "EXISTS(SELECT 1 FROM cache c WHERE c.indicator=queue.indicator AND c.source<>queue.source "
+    "AND c.found=1), priority DESC, queued_at DESC LIMIT 1"
+)
 
 
 def lookup_pass(
@@ -2119,6 +2181,15 @@ def lookup_pass(
         enqueue(db, read_candidates(candidates_path), t0, own, domains, only)
         if not only:  # a partial pass has not queued them for every provider
             save_cursor(candidates_path)
+    for name, spec in PROVIDERS.items():
+        # A request of a kind this provider is no longer asked about ends here,
+        # not looked up. It never becomes a verdict; cached answers stay.
+        marks = ",".join("?" * len(spec["types"]))
+        db.execute(
+            f"DELETE FROM queue WHERE source=? AND itype NOT IN ({marks})",  # noqa: S608 - only ? marks
+            (name, *spec["types"]),
+        )
+    db.commit()
     deadline = t0 + max_seconds
     active: dict[str, str | None] = {}
     report: dict = {}
@@ -2148,6 +2219,8 @@ def lookup_pass(
         if st["key_fp"] != fp:
             set_state(db, name, key_fp=fp, key_status="", fails=0)
         active[name] = key
+        if "quota_url" in spec:
+            read_allowance(db, name, key, t0)
     done = dict.fromkeys(active, 0)
     next_ok = dict.fromkeys(active, 0.0)
     while True:
@@ -2161,17 +2234,20 @@ def lookup_pass(
             st = get_state(db, name)
             if st["backoff_until"] > ts:
                 continue
-            if used(db, name, spec["window"], ts) >= spec["limit"] or st["exhausted_day"] == day_of(
-                ts
-            ):
+            if used(db, name, spec["window"], ts) >= daily_limit(db, name, ts)[0] or st[
+                "exhausted_day"
+            ] == day_of(ts):
                 continue
             if spec.get("day_cap") and used(db, name, "day", ts) >= spec["day_cap"]:
                 continue
             window = spec["window"]
-            waiting = used(db, f"{name}:waiting", window, ts) < shares[name] * (
-                used(db, name, window, ts) + 1
-            )
-            row = db.execute(OLDEST_FIRST if waiting else BUSIEST_FIRST, (name, ts)).fetchone()
+            waiting = not spec.get("newest_first") and used(
+                db, f"{name}:waiting", window, ts
+            ) < shares[name] * (used(db, name, window, ts) + 1)
+            order = OLDEST_FIRST if waiting else BUSIEST_FIRST
+            if spec.get("newest_first"):
+                order = NEWEST_UNKNOWN_FIRST
+            row = db.execute(order, (name, ts)).fetchone()
             if not row:
                 continue
             due = next_ok[name]
@@ -2469,7 +2545,12 @@ def cmd_candidates(a) -> int:
         {
             "size": 0,
             "query": {"range": {"@timestamp": {"gte": "now-30d"}}},
-            "aggs": {"v": {"terms": {"field": "file.hash.sha256", "size": a.hashes}}},
+            "aggs": {
+                "v": {
+                    "terms": {"field": "file.hash.sha256", "size": a.hashes},
+                    "aggs": {"first": {"min": {"field": "@timestamp"}}},
+                }
+            },
         },
     )
     dom = es.req(
@@ -2506,9 +2587,15 @@ def cmd_candidates(a) -> int:
     for b in hashes["aggregations"]["v"]["buckets"]:
         v = str(b["key"]).lower()
         if SHA256.match(v):
+            first = (b.get("first") or {}).get("value")  # milliseconds
             cands.append(
-                {"type": "sha256", "value": v, "priority": b["doc_count"] * 50}
-            )  # a captured payload outranks a scanner
+                {
+                    "type": "sha256",
+                    "value": v,
+                    "priority": b["doc_count"] * 50,  # a captured payload outranks a scanner
+                    **({"first_seen": first / 1000} if first else {}),
+                }
+            )
     for b in dom.get("aggregations", {}).get("v", {}).get("buckets", []):
         v = str(b["key"]).lower().strip(".")
         if lookupable_domain(v, domains):

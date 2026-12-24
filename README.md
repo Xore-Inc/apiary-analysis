@@ -54,6 +54,9 @@ every run queues one page of all addresses seen since the last one
 longest-waiting item instead of the busiest; `APIARY_LOOKUP_WAIT_SHARE` in
 `/etc/default/apiary-feeds` sets it, for example `0.2,crowdsec=0.3`. A request
 that waits seven days is dropped and counted, never turned into a verdict.
+VirusTotal is asked about file checksums only (nothing is uploaded), newest
+files first and those another source already knows last, up to the daily
+allowance the key has (read from the provider once a day, 10 until it answers).
 
 ## Deploying
 

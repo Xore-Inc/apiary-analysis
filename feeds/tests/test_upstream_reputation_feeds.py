@@ -326,8 +326,8 @@ def test_a_pass_looks_up_only_allowed_indicators_caches_and_never_sends_a_secret
                     },
                     {},
                 )
-            if host == "www.virustotal.com":
-                return 404, {"error": {"code": "NotFoundError"}}, {}
+            if host == "www.virustotal.com" and url.endswith("/overall_quotas"):
+                return 200, _allowance(10), {}
             if host == "malshare.com":
                 return 200, {"SHA256": SHA, "F_TYPE": "PE32", "SOURCES": ["a"]}, {}
             if host == "internetdb.shodan.io":
@@ -358,18 +358,21 @@ def test_a_pass_looks_up_only_allowed_indicators_caches_and_never_sends_a_secret
         assert "evil.example.net/a" not in joined and "http%3A" not in joined, "URLs are never sent"
         assert not any("scan" in u for u in urls)
         paths = [urlsplit(u).path for u in urls]
-        assert (
-            "/api/v3/ip_addresses/8.8.4.4" in paths
-            and "/api/v3/files/" + SHA in paths
-            and "/api/v3/domains/evil.example.net" in paths
+        assert "/api/v3/files/" + SHA in paths
+        assert not any("ip_addresses" in p or "/domains/" in p for p in paths), (
+            "VirusTotal is asked about files only"
         )
         assert any(
             urlsplit(u).hostname == "malshare.com" and "action=details" in u and SHA in u
             for u in urls
         ) and not any("getfile" in u for u in urls)
         assert all(c[2] is None for c in fake.calls), "every call is a GET, no body"
+        # VirusTotal's allowance endpoint names the account by its key; no
+        # other request carries one in its URL.
+        keyless = [u for u in urls if not u.endswith("/overall_quotas")]
+        assert len(urls) - len(keyless) == 1
         for secret in ("ABUSE-KEY-0001", "VT-KEY-000002"):
-            assert not any(secret in u for u in urls), "keys travel in headers, not URLs"
+            assert not any(secret in u for u in keyless), "keys travel in headers, not URLs"
         assert any("ABUSE-KEY-0001" in v for c in fake.calls for v in c[1].values())
         dump = (
             json.dumps(rep)
@@ -940,3 +943,125 @@ def test_candidates_holds_the_quiet_page_before_the_busiest_list():
         ("8.8.4.1", 900),
     ]
     assert data["rare_cursor"]["after"] is None
+
+
+def _allowance(n):
+    return {"data": {"api_requests_daily": {"user": {"allowed": n, "used": 0}}}}
+
+
+def _sha(i):
+    return f"{i:064x}"
+
+
+def _vt(d, fake, cands, clock):
+    kd = keydir(d, **{"virustotal-api-key": "VT-KEY-000002"})
+    saved = urf.PROVIDERS["virustotal"]["interval"]
+    urf.PROVIDERS["virustotal"]["interval"] = 0.0
+    try:
+        run_pass(d, kd, cands, fake, clock, only={"virustotal"})
+    finally:
+        urf.PROVIDERS["virustotal"]["interval"] = saved
+    return json.loads(Path(d, "status", "virustotal.json").read_text())
+
+
+def _files(fake):
+    return [urlsplit(u).path.rsplit("/", 1)[1] for u, _, _ in fake.calls if "/files/" in u]
+
+
+def _vt_answers(allowance):
+    def script(url, n):
+        if url.endswith("/overall_quotas"):
+            return allowance
+        return 404, {}, {}
+
+    return Fake(script)
+
+
+def _hashes(clock, count):
+    return [
+        {"type": "sha256", "value": _sha(i), "priority": 1000 - i, "first_seen": clock.t - 1000 + i}
+        for i in range(count)
+    ]
+
+
+def test_virustotal_stops_at_the_providers_allowance_newest_unknown_first():
+    clock = Clock()
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        # Another source already knows the newest file.
+        db.execute(
+            "INSERT INTO cache VALUES(?,?,?,?,?,?,?,?)",
+            ("malshare", _sha(19), "sha256", clock.t, clock.t + 99999, 1, "malicious", "{}"),
+        )
+        db.commit()
+        db.close()
+        fake = _vt_answers((200, _allowance(10), {}))
+        st = _vt(d, fake, _hashes(clock, 20), clock)
+        assert _files(fake) == [_sha(i) for i in range(18, 8, -1)]
+        assert st["quota"]["limit"] == 10 and st["quota"]["limit_from"] == "provider"
+        assert st["quota"]["remaining"] == 0 and st["types"] == ["sha256"]
+        # Same day, same candidates: nothing more, and no file is asked twice.
+        _vt(d, fake, _hashes(clock, 20), clock)
+        assert len(_files(fake)) == 10
+        assert sum(u.endswith("/overall_quotas") for u, _, _ in fake.calls) == 1
+        clock.t += 86400
+        _vt(d, fake, _hashes(clock, 0), clock)
+        assert len(set(_files(fake))) == len(_files(fake)) == 20
+
+
+def test_virustotal_follows_a_changed_allowance_and_assumes_ten_without_an_answer():
+    for answer, limit, origin in (
+        ((200, _allowance(3), {}), 3, "provider"),
+        ((200, _allowance(100000), {}), 480, "provider"),
+        ((403, {}, {}), 10, "assumed"),
+        ((200, {"data": "unexpected"}, {}), 10, "assumed"),
+    ):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as d:
+            fake = _vt_answers(answer)
+            st = _vt(d, fake, _hashes(clock, 20), clock)
+            assert (st["quota"]["limit"], st["quota"]["limit_from"]) == (limit, origin), answer
+            assert len(_files(fake)) == min(limit, 20)
+            assert "VT-KEY" not in json.dumps(st)
+
+
+def test_queued_addresses_and_names_end_unlooked_up_without_a_verdict():
+    clock = Clock()
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        for value, itype in (("8.8.4.4", "ip"), ("evil.example.net", "domain")):
+            db.execute(
+                "INSERT INTO queue VALUES(?,?,?,?,?,0,0)",
+                ("virustotal", value, itype, 5.0, clock.t),
+            )
+        db.execute(
+            "INSERT INTO cache VALUES(?,?,?,?,?,?,?,?)",
+            ("virustotal", "8.8.8.8", "ip", clock.t, clock.t + 999, 1, "clean", "{}"),
+        )
+        db.commit()
+        db.close()
+        fake = _vt_answers((200, _allowance(10), {}))
+        _vt(d, fake, _ips(1, 2, 1), clock)
+        assert _files(fake) == [] and all(u.endswith("/overall_quotas") for u, _, _ in fake.calls)
+        db = urf.open_db(d)
+        assert db.execute("SELECT COUNT(*) FROM queue").fetchone()[0] == 0
+        assert db.execute("SELECT indicator, verdict FROM cache").fetchall() == [
+            ("8.8.8.8", "clean")
+        ]
+
+
+def test_a_failed_allowance_request_reports_nothing_of_its_url(capsys):
+    def fails(url, **_):
+        raise ValueError("bad request " + url)
+
+    clock = Clock()
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        old, urf.http = urf.http, fails
+        try:
+            urf.read_allowance(db, "virustotal", "VT-KEY-000002", clock.t)
+        finally:
+            urf.http = old
+        assert urf.daily_limit(db, "virustotal", clock.t) == (10, "assumed")
+        out = capsys.readouterr()
+        assert "VT-KEY" not in out.out + out.err + "".join(db.iterdump())
