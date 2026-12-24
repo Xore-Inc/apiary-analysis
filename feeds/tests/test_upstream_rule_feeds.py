@@ -171,9 +171,7 @@ def test_sigma_targets_follow_the_collected_log_sources():
         "traefik",
     ]
     assert [t["name"] for t in sigma_feeds.targets_for({"category": "proxy"})] == ["zeek-http"]
-    assert (
-        sigma_feeds.targets_for({"product": "zeek", "service": "smb_files"})[0]["prefix"] == "zeek."
-    )
+    assert sigma_feeds.targets_for({"product": "zeek", "service": "smb_files"})[0]["fields"] is None
     assert sigma_feeds.targets_for({"product": "linux", "category": "process_creation"})[0][
         "fields"
     ] == {"CommandLine": "process.command_line"}
@@ -187,7 +185,7 @@ def test_detection_documents_are_idempotent_per_rule_and_event():
     q = {
         "rule": {"id": "r1", "title": "t", "attack": ["T1190"]},
         "target": "zeek-http",
-        "query": "zeek.uri:*x*",
+        "query": "zeek_kw.uri:*x*",
     }
     hit = {
         "_index": "zeek-v1-http-2026.12.04",
@@ -231,7 +229,7 @@ level: high
             sigma_feeds.targets_for({"category": "webserver"})[0]
         )
     ).convert_rule(rule)
-    assert "zeek.user_agent" in q[0]
+    assert "zeek_kw.user_agent" in q[0]
     assert sigma_feeds.rule_fires(
         rule, [{"cs-user-agent": "x SQLMap/1.7"}, {"cs-user-agent": "curl"}]
     ) == [0]
