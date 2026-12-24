@@ -65,6 +65,11 @@ jobs:
       - name: The LLM worker checks itself
         if: ${{ !cancelled() }}
         run: python llm-worker/worker.py --selftest
+      - name: The injection suite's Compose files are valid
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose -f llm-worker/docker-compose.yml \
+            -f llm-worker/docker-compose.synthetic-canary.yml config --quiet
       - name: Python types
         if: ${{ !cancelled() }}
         run: ty check --python "$VIRTUAL_ENV" --output-format github auth-events-worker vault-worker
