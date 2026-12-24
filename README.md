@@ -38,6 +38,13 @@ scripts/python-locks.sh --write after a change to a requirements.txt
 Needed: Python 3.15 with `pytest`, `pyyaml`, `jsonschema` and `lief`, and the requirements of
 `llm-worker`, `auth-events-worker` and `vault-worker`.
 
+## Our own Sigma rules
+
+`feeds/sigma-rules/*.yml` are installed beside the feed code and built with
+every release. Log source `product: apiary`, `service: smtp` runs on the mail
+decoy's events; the only field is `SmtpCommand` (the recorded `MAIL FROM` or
+`RCPT TO` line).
+
 ## Deploying
 
 An image is built on `main` and pinned by digest in `stacks/<name>/stack.yml`

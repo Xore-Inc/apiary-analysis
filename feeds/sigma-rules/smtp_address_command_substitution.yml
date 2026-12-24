@@ -1,0 +1,28 @@
+title: Shell command substitution in a mail envelope address
+id: fde440a5-14c3-43d1-bbf4-ec54e6dbac4d
+status: experimental
+description: >
+  A MAIL FROM or RCPT TO address carries shell command substitution. Mail
+  software that hands an address to a shell runs what is inside; a real address
+  never needs it. This is the shape of the injection class that
+  CVE-2026-73570 (Zimbra) belongs to, not proof of that CVE.
+references:
+  - https://www.microsoft.com/en-us/security/blog/2026/09/30/unauthenticated-command-injection-on-internet-facing-mail-servers-tracking-cve-2026-73570/
+author: APIARY
+date: 2026-12-24
+tags:
+  - attack.initial-access
+  - attack.t1190
+logsource:
+  product: apiary
+  service: smtp
+detection:
+  selection:
+    SmtpCommand|contains:
+      - '$('
+      - '${'
+      - '`'
+  condition: selection
+falsepositives:
+  - None expected
+level: high

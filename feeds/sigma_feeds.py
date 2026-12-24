@@ -23,6 +23,8 @@ Targets (index pattern, extra filter, Sigma field -> our field):
   traefik     traefik-v1-*                     webserver
   shell       honeypot-v2-*                    linux process_creation
                                                (cowrie: CommandLine only)
+  smtp        honeypot-v2-*  mail decoy        apiary/smtp (our own rules in
+                                               sigma-rules/: SmtpCommand)
 """
 
 from __future__ import annotations
@@ -140,6 +142,8 @@ TRAEFIK = {
     "cs-host": "url.domain",
 }
 SHELL = {"CommandLine": "process.command_line"}
+# The ingest pipeline copies the envelope line here; honeypot.* is flattened.
+SMTP = {"SmtpCommand": "process.command_line"}
 
 DETECTIONS_INDEX = "apiary-detections-v1"
 MAX_HITS_PER_RULE = 500
@@ -177,7 +181,16 @@ def targets_for(logsource: dict) -> list[dict]:
     category = (logsource.get("category") or "").lower()
     service = (logsource.get("service") or "").lower()
     out = []
-    if product == "zeek" and service:
+    if product == "apiary" and service == "smtp":
+        out.append(
+            {
+                "name": "smtp",
+                "index": "honeypot-v2-*",
+                "filter": {"term": {"event.sensor": "mailoney"}},
+                "fields": SMTP,
+            }
+        )
+    elif product == "zeek" and service:
         svc = re.sub(r"[^a-z0-9_]", "", service)
         fields = ZEEK_HTTP if svc == "http" else ZEEK_DNS if svc == "dns" else None
         out.append(
@@ -428,8 +441,9 @@ def sigma_fetch(root: str, force: bool = False) -> str:
 
 
 def load_rules(root: str, urf) -> list[tuple[str, str, str, str]]:
-    """[(package, path, yaml text, origin)] of the current SigmaHQ release and
-    apiary/custom Sigma rules (DIR/custom-sigma/*.yml)."""
+    """[(package, path, yaml text, origin)] of the current SigmaHQ release,
+    the rules kept in this repository (sigma-rules/ next to this file) and the
+    apiary/custom Sigma rules written on the host (DIR/custom-sigma/*.yml)."""
     out = []
     vdir = urf.current_dir(root, "sigmahq")
     if vdir:
@@ -438,6 +452,10 @@ def load_rules(root: str, urf) -> list[tuple[str, str, str, str]]:
             for name in sorted(os.listdir(os.path.join(rdir, package))):
                 with urf.confined_open(root, os.path.join(rdir, package, name)) as f:
                     out.append((package, name, f.read(), "sigmahq"))
+    ours = os.path.join(HERE, "sigma-rules")
+    for name in sorted(os.listdir(ours)) if os.path.isdir(ours) else []:
+        with open(os.path.join(ours, name), encoding="utf-8") as f:
+            out.append(("apiary_repo", name, f.read(), "apiary/custom"))
     cdir = os.path.join(root, "custom-sigma")
     for name in sorted(os.listdir(cdir)) if os.path.isdir(cdir) else []:
         if name.endswith((".yml", ".yaml")):
