@@ -30,6 +30,11 @@ for f in upstream-knowledge-sync.py upstream-rule-feeds.py upstream-reputation-f
   backup_install 0644 "$here/$f" "$bin/$f"
 done
 backup_install 0755 "$here/apiary-feeds-run.sh" "$bin/apiary-feeds-run.sh"
+# Our own Sigma rules, next to sigma_feeds.py which reads them.
+sudo -n install -d -m 0755 -o root -g root "$bin/sigma-rules"
+for f in "$here"/sigma-rules/*.yml; do
+  backup_install 0644 "$f" "$bin/sigma-rules/$(basename "$f")"
+done
 
 # The Sigma image, tagged by the hash of what it is built from, so a changed
 # requirements file is a new image and an unchanged one is not rebuilt.
