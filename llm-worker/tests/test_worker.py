@@ -199,6 +199,30 @@ class SessionAccumulatorTests(unittest.TestCase):
         self.assertEqual(len(accumulator.event_hashes), 1)
         self.assertNotIn("fixture-secret", accumulator.commands[0])
 
+    def test_a_session_names_its_sensor_and_events_commands_first(self):
+        accumulator = worker.SessionAccumulator("session-fixture")
+        login = self.event(event_id="cowrie.login.success")
+        login["_id"] = "login"
+        accumulator.add_event(login, 12000)
+        for number in range(30):
+            command = self.event()
+            command["_id"] = f"command-{number}"
+            command["_source"]["event"] = {"sensor": "cowrie"}
+            accumulator.add_event(command, 12000)
+            accumulator.add_event(command, 12000)
+            # The state is written and read again after every event.
+            accumulator = worker.SessionAccumulator.from_document(
+                accumulator.document(), "session-fixture"
+            )
+        self.assertEqual(accumulator.sensor, "cowrie")
+        self.assertEqual(accumulator.event_ids, [f"command-{number}" for number in range(20)])
+
+    def test_a_session_from_before_the_references_is_still_read(self):
+        accumulator = worker.SessionAccumulator.from_document(
+            {"commands": ["whoami"]}, "session-fixture"
+        )
+        self.assertEqual((accumulator.sensor, accumulator.event_ids), ("", []))
+
     def test_close_and_login_state_are_recorded(self):
         accumulator = worker.SessionAccumulator("session-fixture")
         login = self.event(event_id="cowrie.login.success")
@@ -1265,12 +1289,18 @@ class OllamaContractTests(unittest.TestCase):
         )
         accumulator.commands = ["whoami"]
         accumulator.command_count = 1
+        accumulator.sensor = "cowrie"
+        accumulator.command_event_ids = ["event-1"]
         with patch.object(
             worker.LLMWorker, "ready_sessions", return_value=[("state-1", accumulator)]
         ):
             completed = llm_worker.analyze_ready_sessions()
         self.assertEqual(completed, 1)
         indexed = fake_es.index.call_args_list[0].kwargs["document"]
+        # The index is strict: a field it does not know refuses the document.
+        known = worker.analysis_mapping()["mappings"]["properties"]
+        self.assertEqual(set(indexed) - set(known), set())
+        self.assertEqual((indexed["sensor"], indexed["event_ids"]), ("cowrie", ["event-1"]))
         self.assertEqual(indexed["embedding"], [0.2] * worker.EMBEDDING_DIMS)
         self.assertEqual(indexed["embedding_model"], "nomic-embed-text")
         self.assertEqual(indexed["embedding_model_digest"], "c" * 64)
@@ -1480,13 +1510,22 @@ class TranscriptCacheTests(unittest.TestCase):
 
     def test_mapping_carries_the_cache_fields_and_existing_index_learns_them(self):
         props = worker.analysis_mapping()["mappings"]["properties"]
-        for field in ("transcript_key", "cache_hit", "reused_from"):
+        for field in ("transcript_key", "cache_hit", "reused_from", "sensor", "event_ids"):
             self.assertIn(field, props)
         es = MagicMock()
         es.indices.exists.return_value = True
         worker.LLMWorker(config(), es=es, model=self._client()).ensure_indices()
-        es.indices.put_mapping.assert_called_once_with(
-            index=worker.ANALYSIS_INDEX, properties=worker.CACHE_FIELDS
+        self.assertEqual(
+            es.indices.put_mapping.call_args_list,
+            [
+                unittest.mock.call(
+                    index=worker.ANALYSIS_INDEX,
+                    properties={**worker.CACHE_FIELDS, **worker.REFERENCE_FIELDS},
+                ),
+                unittest.mock.call(
+                    index=worker.STATE_INDEX, properties=worker.STATE_REFERENCE_FIELDS
+                ),
+            ],
         )
 
 
