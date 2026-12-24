@@ -40,6 +40,11 @@ case $name in
       --tmpfs /var/log/revdeck:mode=1777 -e CHATS_DIR=/data/chats -e LOG_FILE=/var/log/revdeck/web.log "$IMAGE"
     ;;
   ghidra-statictools)
+    # An analyzer upgrade can lose evidence while the service stays healthy (#4740).
+    # Generated harmless files only.
+    offline --memory 4g -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+      -v "$PWD/ghidra/statictools/regression:/regression:ro,z" \
+      --entrypoint python3 "$IMAGE" /regression/evidence_check.py | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
     serve 9091 /v1/health --read-only --tmpfs /tmp -e HOME=/tmp "$IMAGE"
     docker exec "$box" cat /bin/true >"$work/program"
     curl -sf --data-binary @"$work/program" "$base/v1/lief-parse" | grep -q '"format": *"ELF"'
