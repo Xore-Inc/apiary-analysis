@@ -1589,24 +1589,33 @@ PROVIDERS: dict[str, dict] = {
     },
     "virustotal": {
         "key": "virustotal-api-key",
-        "types": ("ip", "sha256", "domain"),
+        "types": ("sha256",),
         "interval": 15.5,
+        # A ceiling of our own. What counts is the key's daily allowance, which
+        # the pass reads from the provider once a day (quota_url); until it has
+        # an answer it assumes `assumed`. The account id in that URL is the key
+        # itself: never log or store the URL.
         "limit": 480,
+        "assumed": 10,
+        "quota_url": "https://www.virustotal.com/api/v3/users/{key}/overall_quotas",
+        # Newest files first, those another source already knows last.
+        "newest_first": True,
         "window": "day",
         "ttl": 7 * 86400,
         "neg_ttl": 2 * 86400,
         "api": "v3",
-        "upstream": "VirusTotal public API (4 requests/min, 500/day; lookups only)",
+        "upstream": "VirusTotal public API (file checksums only; lookups, never uploads)",
         "parse": p_virustotal,
         "licence": {
             "name": "VirusTotal API terms (public API: non-commercial, no automated bulk submission)",
             "url": "https://docs.virustotal.com/docs/terms-of-service",
         },
         "request": lambda t, v, k: (
-            f"https://www.virustotal.com/api/v3/{ {'ip': 'ip_addresses', 'sha256': 'files', 'domain': 'domains'}[t] }/{urllib.parse.quote(v)}",
+            f"https://www.virustotal.com/api/v3/files/{urllib.parse.quote(v)}",
             {"x-apikey": k, "Accept": "application/json"},
         ),
-        "validate": ("ip", "8.8.8.8"),
+        # The EICAR test file's checksum.
+        "validate": ("sha256", "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"),
         "not_found_ok": True,
     },
     "hybrid-analysis": {
@@ -1836,6 +1845,8 @@ CREATE TABLE IF NOT EXISTS cache(source TEXT, indicator TEXT, itype TEXT, looked
 CREATE TABLE IF NOT EXISTS usage(source TEXT, day TEXT, n INTEGER, PRIMARY KEY(source, day));
 CREATE TABLE IF NOT EXISTS state(source TEXT PRIMARY KEY, backoff_until REAL DEFAULT 0, fails INTEGER DEFAULT 0, key_fp TEXT DEFAULT '', key_status TEXT DEFAULT '', last_error TEXT DEFAULT '', last_ok REAL DEFAULT 0, last_pass REAL DEFAULT 0, exhausted_day TEXT DEFAULT '', rate TEXT DEFAULT '{}', lookups_total INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS queue(source TEXT, indicator TEXT, itype TEXT, priority REAL, queued_at REAL, attempts INTEGER DEFAULT 0, next_try REAL DEFAULT 0, PRIMARY KEY(source, indicator));
+CREATE INDEX IF NOT EXISTS queue_busiest ON queue(source, priority DESC, queued_at);
+CREATE INDEX IF NOT EXISTS queue_oldest ON queue(source, queued_at, priority DESC);
 """
 
 
@@ -1916,8 +1927,70 @@ def read_candidates(path: str) -> list[dict]:
     ]
 
 
+# Share of each provider's budget that goes to the longest-waiting item instead
+# of the busiest one (APIARY#4657). Either order takes whatever the queue holds,
+# so no budget is lost when one of them has nothing of its own. The usage table
+# counts these lookups under "<source>:waiting".
+WAIT_SHARE = 0.2
+
+
+def wait_shares(text: str) -> dict[str, float]:
+    """ "0.2,crowdsec=0.3" -> the share per provider; a bare number is the
+    default for all of them."""
+    shares = dict.fromkeys(PROVIDERS, WAIT_SHARE)
+    named = {}
+    for part in filter(None, (p.strip() for p in text.split(","))):
+        name, _, value = part.rpartition("=")
+        share = float(value)
+        if not 0 <= share <= 1 or name and name not in PROVIDERS:
+            raise ValueError(f"not a share of a known provider: {part!r}")
+        if name:
+            named[name] = share
+        else:
+            shares = dict.fromkeys(PROVIDERS, share)
+    return {**shares, **named}
+
+
+def cursor_path(candidates_path: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(candidates_path)), "rare-cursor.json")
+
+
+def read_json_file(path: str) -> dict:
+    if not os.path.exists(path):
+        return {}
+    try:
+        with K.confined_open(os.path.dirname(path), path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_cursor(candidates_path: str) -> None:
+    """Moves the rare sweep on. Only call after its candidates are committed to
+    the queue: a run that dies before that reads the same page again."""
+    cursor = read_json_file(os.path.abspath(candidates_path)).get("rare_cursor")
+    if not cursor:
+        return
+    path = cursor_path(candidates_path)
+    with K.confined_open(os.path.dirname(path), path + ".tmp", "w") as f:
+        json.dump(cursor, f)
+    os.replace(path + ".tmp", path)
+
+
+def priority_for(spec: dict, candidate: dict, ts: float) -> float:
+    if spec.get("newest_first"):
+        return float(candidate.get("first_seen") or ts)
+    return float(candidate.get("priority", 1))
+
+
 def enqueue(
-    db, candidates: list[dict], ts: float, own: set[str], domains: set[str], only: set[str] | None
+    db,
+    candidates: list[dict],
+    ts: float,
+    own: set[str],
+    domains: set[str],
+    only: set[str] | None,
 ) -> int:
     """Puts every uncached (provider, indicator) pair a provider can look up in
     the queue. A candidate that is not lookupable is never queued."""
@@ -1940,20 +2013,68 @@ def enqueue(
             db.execute(
                 "INSERT INTO queue(source, indicator, itype, priority, queued_at, next_try) VALUES(?,?,?,?,?,0) "
                 "ON CONFLICT(source, indicator) DO UPDATE SET priority=excluded.priority",
-                (name, v, t, float(c.get("priority", 1)), ts),
+                (name, v, t, priority_for(spec, c, ts), ts),
             )
             n += 1
-    db.execute("DELETE FROM queue WHERE queued_at < ?", (ts - 7 * 86400,))
+    # Expiry only drops the request. It never writes a verdict. The number
+    # dropped unserved is kept per day under "<source>:expired".
+    old = ts - 7 * 86400
+    db.execute(
+        "INSERT INTO usage(source, day, n) SELECT source || ':expired', ?, COUNT(*) FROM queue "
+        "WHERE queued_at < ? GROUP BY source "
+        "ON CONFLICT(source, day) DO UPDATE SET n=n+excluded.n",
+        (day_of(ts), old),
+    )
+    db.execute("DELETE FROM queue WHERE queued_at < ?", (old,))
     db.commit()
     return n
+
+
+def daily_limit(db, name: str, ts: float) -> tuple[int, str]:
+    """The window's budget and where it comes from: our own figure, or the
+    provider's allowance where it can be asked (never above our figure)."""
+    spec = PROVIDERS[name]
+    if "quota_url" not in spec:
+        return spec["limit"], "configured"
+    row = db.execute(
+        "SELECT n FROM usage WHERE source=? AND day>=? AND n>=0 ORDER BY day DESC LIMIT 1",
+        (f"{name}:allowed", day_of(ts - 7 * 86400)),
+    ).fetchone()
+    if row:
+        return min(int(row[0]), spec["limit"]), "provider"
+    return min(spec["assumed"], spec["limit"]), "assumed"
+
+
+def read_allowance(db, name: str, key: str, ts: float) -> None:
+    """Asks the provider for the daily allowance, once a day. The answer (or
+    -1 when there is none) is kept under "<source>:allowed". Nothing of the
+    request is ever reported: its URL holds the key."""
+    source, day = f"{name}:allowed", day_of(ts)
+    if db.execute("SELECT 1 FROM usage WHERE source=? AND day=?", (source, day)).fetchone():
+        return
+    allowed = -1
+    try:
+        url = PROVIDERS[name]["quota_url"].replace("{key}", urllib.parse.quote(key, safe=""))
+        r = http(
+            url, headers={"x-apikey": key, "Accept": "application/json"}, timeout=45, keyed=True
+        )
+        if r.status == 200:
+            quota = r.json()["data"]["api_requests_daily"]
+            value = quota.get("user", quota)["allowed"]
+            if isinstance(value, int) and value >= 0:
+                allowed = value
+    except Exception:  # noqa: BLE001, S110 - an exception text may name the URL
+        pass
+    db.execute("INSERT INTO usage(source, day, n) VALUES(?,?,?)", (source, day, allowed))
+    db.commit()
 
 
 def quota_exhausted(db, name: str, ts: float) -> bool:
     """Out of budget for now: the window's limit is spent, or the provider said so today."""
     spec = PROVIDERS[name]
-    return used(db, name, spec["window"], ts) >= spec["limit"] or get_state(db, name)[
-        "exhausted_day"
-    ] == day_of(ts)
+    return used(db, name, spec["window"], ts) >= daily_limit(db, name, ts)[0] or get_state(
+        db, name
+    )["exhausted_day"] == day_of(ts)
 
 
 def resumes(spec: dict, ts: float) -> str:
@@ -1969,16 +2090,18 @@ def quota_row(db, name: str, ts: float) -> dict:
     spec = PROVIDERS[name]
     st = get_state(db, name)
     u = used(db, name, spec["window"], ts)
+    limit, limit_from = daily_limit(db, name, ts)
     try:
         rate = json.loads(st["rate"] or "{}")
     except ValueError:
         rate = {}
     return {
         "window": spec["window"],
-        "limit": spec["limit"],
+        "limit": limit,
+        **({"limit_from": limit_from} if "quota_url" in spec else {}),
         **({"day_cap": spec["day_cap"]} if spec.get("day_cap") else {}),
         "used": u,
-        "remaining": max(0, spec["limit"] - u),
+        "remaining": max(0, limit - u),
         "interval_s": spec["interval"],
         "provider_limit": rate or None,
         "backoff_until": iso(st["backoff_until"]) if st["backoff_until"] > ts else None,
@@ -2029,6 +2152,17 @@ def do_lookup(
     return "retry", None, r
 
 
+_PICK = "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
+BUSIEST_FIRST = _PICK + "priority DESC, queued_at ASC LIMIT 1"
+OLDEST_FIRST = _PICK + "queued_at ASC, priority DESC LIMIT 1"
+# priority is the first sighting here; what another source already found is last.
+NEWEST_UNKNOWN_FIRST = (
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
+    "EXISTS(SELECT 1 FROM cache c WHERE c.indicator=queue.indicator AND c.source<>queue.source "
+    "AND c.found=1), priority DESC, queued_at DESC LIMIT 1"
+)
+
+
 def lookup_pass(
     root: str,
     candidates_path: str | None,
@@ -2037,12 +2171,25 @@ def lookup_pass(
     key_dir: str = KEY_DIR,
     sleep=time.sleep,
     clock=time.time,
+    shares: dict[str, float] | None = None,
 ) -> dict:
     db = open_db(root)
     own, domains = own_addresses(), own_domains()
     t0 = clock()
+    shares = wait_shares("") if shares is None else shares
     if candidates_path and os.path.exists(candidates_path):
         enqueue(db, read_candidates(candidates_path), t0, own, domains, only)
+        if not only:  # a partial pass has not queued them for every provider
+            save_cursor(candidates_path)
+    for name, spec in PROVIDERS.items():
+        # A request of a kind this provider is no longer asked about ends here,
+        # not looked up. It never becomes a verdict; cached answers stay.
+        marks = ",".join("?" * len(spec["types"]))
+        db.execute(
+            f"DELETE FROM queue WHERE source=? AND itype NOT IN ({marks})",  # noqa: S608 - only ? marks
+            (name, *spec["types"]),
+        )
+    db.commit()
     deadline = t0 + max_seconds
     active: dict[str, str | None] = {}
     report: dict = {}
@@ -2072,6 +2219,8 @@ def lookup_pass(
         if st["key_fp"] != fp:
             set_state(db, name, key_fp=fp, key_status="", fails=0)
         active[name] = key
+        if "quota_url" in spec:
+            read_allowance(db, name, key, t0)
     done = dict.fromkeys(active, 0)
     next_ok = dict.fromkeys(active, 0.0)
     while True:
@@ -2085,21 +2234,25 @@ def lookup_pass(
             st = get_state(db, name)
             if st["backoff_until"] > ts:
                 continue
-            if used(db, name, spec["window"], ts) >= spec["limit"] or st["exhausted_day"] == day_of(
-                ts
-            ):
+            if used(db, name, spec["window"], ts) >= daily_limit(db, name, ts)[0] or st[
+                "exhausted_day"
+            ] == day_of(ts):
                 continue
             if spec.get("day_cap") and used(db, name, "day", ts) >= spec["day_cap"]:
                 continue
-            row = db.execute(
-                "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY priority DESC, queued_at ASC LIMIT 1",
-                (name, ts),
-            ).fetchone()
+            window = spec["window"]
+            waiting = not spec.get("newest_first") and used(
+                db, f"{name}:waiting", window, ts
+            ) < shares[name] * (used(db, name, window, ts) + 1)
+            order = OLDEST_FIRST if waiting else BUSIEST_FIRST
+            if spec.get("newest_first"):
+                order = NEWEST_UNKNOWN_FIRST
+            row = db.execute(order, (name, ts)).fetchone()
             if not row:
                 continue
             due = next_ok[name]
             if due <= ts:
-                pick = (name, row)
+                pick = (name, row, waiting)
                 break
             wait = due if wait is None else min(wait, due)
         if not pick:
@@ -2107,7 +2260,7 @@ def lookup_pass(
                 break
             sleep(max(0.0, wait - ts))
             continue
-        name, (value, itype, _) = pick
+        name, (value, itype, _), waiting = pick
         spec = PROVIDERS[name]
         hit = db.execute(
             "SELECT expires_at FROM cache WHERE source=? AND indicator=?", (name, value)
@@ -2117,6 +2270,8 @@ def lookup_pass(
             db.commit()
             continue
         outcome, doc, resp = do_lookup(db, name, itype, value, active[name], ts, own, domains)
+        if waiting and outcome != "skip":
+            bump(db, f"{name}:waiting", ts)
         next_ok[name] = clock() + spec["interval"]
         if resp is not None:
             ri = rate_info(resp.headers)
@@ -2240,6 +2395,9 @@ def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
         st = get_state(db, name)
         has_key = spec["key"] is None or st["key_status"] != "missing"
         queue_n = db.execute("SELECT COUNT(*) FROM queue WHERE source=?", (name,)).fetchone()[0]
+        oldest = db.execute("SELECT MIN(queued_at) FROM queue WHERE source=?", (name,)).fetchone()[
+            0
+        ]
         quota = quota_row(db, name, ts)
         if not has_key:
             status, err = "disabled", st["last_error"]
@@ -2275,6 +2433,8 @@ def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
                 "queued": queue_n,
                 "looked_up_total": st["lookups_total"],
                 "looked_up_this_pass": done.get(name, 0),
+                "oldest_queued_hours": round((ts - oldest) / 3600) if oldest else 0,
+                "expired_unserved_7d": used(db, f"{name}:expired", "week", ts),
             },
             "ttl_hours": round(spec["ttl"] / 3600),
             "types": list(spec["types"]),
@@ -2304,7 +2464,14 @@ def write_lookup_status(root: str, name: str, row: dict) -> None:
 
 def cmd_lookup(a) -> int:
     only = set(a.only.split(",")) if a.only else None
-    rep = lookup_pass(a.root, a.candidates, a.max_seconds, only, a.key_dir)
+    rep = lookup_pass(
+        a.root,
+        a.candidates,
+        a.max_seconds,
+        only,
+        a.key_dir,
+        shares=wait_shares(a.wait_share),
+    )
     print(json.dumps(rep, sort_keys=True))
     return 0
 
@@ -2316,6 +2483,43 @@ def cmd_lookup(a) -> int:
 EVENT_INDICES = (
     "honeypot-v2-*,suricata-v2-*,zeek-v1-*,zeek-proxy-v1-*,huginn-v1-*,traefik-v1-*,portbridge-v2-*"
 )
+
+
+def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], dict]:
+    """One page of every address seen in a closed time slice, so an address too
+    quiet for the busiest list is still queued once. Returns the page's buckets
+    and the cursor to keep once they are queued. A slice starts where the last
+    one ended, is read page by page and never reaches further back than the
+    queue keeps a request."""
+    after = cursor.get("after")
+    if after:
+        start, end = cursor["from"], cursor["to"]
+    else:
+        last = parse_ts(cursor["to"]) if cursor.get("to") else ts - 86400
+        first, until = max(last, ts - 7 * 86400), ts - 900
+        if until <= first:
+            return [], cursor
+        start, end = iso(first), iso(until)
+    composite = {"size": size, "sources": [{"ip": {"terms": {"field": "source.ip"}}}]}
+    if after:
+        composite["after"] = after
+    res = es.req(
+        "POST",
+        f"/{EVENT_INDICES}/_search",
+        {
+            "size": 0,
+            "query": {
+                "bool": {
+                    "filter": [{"range": {"@timestamp": {"gte": start, "lt": end}}}],
+                    "must_not": [{"term": {"honeypot.internal_probe": True}}],
+                }
+            },
+            "aggs": {"v": {"composite": composite}},
+        },
+    )
+    page = res["aggregations"]["v"]
+    more = page.get("after_key") if len(page["buckets"]) == size else None
+    return page["buckets"], {"from": start, "to": end, "after": more}
 
 
 def cmd_candidates(a) -> int:
@@ -2341,7 +2545,12 @@ def cmd_candidates(a) -> int:
         {
             "size": 0,
             "query": {"range": {"@timestamp": {"gte": "now-30d"}}},
-            "aggs": {"v": {"terms": {"field": "file.hash.sha256", "size": a.hashes}}},
+            "aggs": {
+                "v": {
+                    "terms": {"field": "file.hash.sha256", "size": a.hashes},
+                    "aggs": {"first": {"min": {"field": "@timestamp"}}},
+                }
+            },
         },
     )
     dom = es.req(
@@ -2360,21 +2569,40 @@ def cmd_candidates(a) -> int:
             "aggs": {"v": {"terms": {"field": "honeypot.query", "size": a.domains}}},
         },
     )
+    rare, cursor = (
+        rare_addresses(es, read_json_file(cursor_path(a.out)), a.rare, time.time())
+        if a.rare
+        else ([], {})
+    )
     cands = []
+    # The quiet ones first: where an address is in both lists, the busiest list
+    # sets its priority.
+    for b in rare:
+        ip = str(b["key"]["ip"])
+        if lookupable_ip(ip, own):
+            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"]})
     for b in ips["aggregations"]["v"]["buckets"]:
         if lookupable_ip(str(b["key"]), own):
             cands.append({"type": "ip", "value": str(b["key"]), "priority": b["doc_count"]})
     for b in hashes["aggregations"]["v"]["buckets"]:
         v = str(b["key"]).lower()
         if SHA256.match(v):
+            first = (b.get("first") or {}).get("value")  # milliseconds
             cands.append(
-                {"type": "sha256", "value": v, "priority": b["doc_count"] * 50}
-            )  # a captured payload outranks a scanner
+                {
+                    "type": "sha256",
+                    "value": v,
+                    "priority": b["doc_count"] * 50,  # a captured payload outranks a scanner
+                    **({"first_seen": first / 1000} if first else {}),
+                }
+            )
     for b in dom.get("aggregations", {}).get("v", {}).get("buckets", []):
         v = str(b["key"]).lower().strip(".")
         if lookupable_domain(v, domains):
             cands.append({"type": "domain", "value": v, "priority": b["doc_count"]})
     out = {"generated_at": now_s(), "candidates": cands}
+    if cursor:
+        out["rare_cursor"] = cursor
     with K.confined_open(a.root, a.out, "w") as f:
         json.dump(out, f)
     print(
@@ -2533,12 +2761,18 @@ def main(argv=None) -> int:
     c.add_argument("--ips", type=int, default=1500)
     c.add_argument("--hashes", type=int, default=500)
     c.add_argument("--domains", type=int, default=150)
+    c.add_argument("--rare", type=int, default=200, help="quiet addresses per run; 0: none")
     lk = sub.add_parser("lookup")
     lk.add_argument("--root", required=True)
     lk.add_argument("--candidates", default="")
     lk.add_argument("--max-seconds", type=float, default=840)
     lk.add_argument("--only", default="")
     lk.add_argument("--key-dir", default=KEY_DIR)
+    lk.add_argument(
+        "--wait-share",
+        default=os.environ.get("APIARY_LOOKUP_WAIT_SHARE", ""),
+        help='share for the longest-waiting items, for example "0.2,crowdsec=0.3"',
+    )
     ld = sub.add_parser("load")
     ld.add_argument("--root", required=True)
     ld.add_argument("--mode", choices=("all", "feeds", "lookups", "status"), default="all")

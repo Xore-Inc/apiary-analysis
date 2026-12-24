@@ -42,8 +42,25 @@ Needed: Python 3.15 with `pytest`, `pyyaml`, `jsonschema` and `lief`, and the re
 
 `feeds/sigma-rules/*.yml` are installed beside the feed code and built with
 every release. Log source `product: apiary`, `service: smtp` runs on the mail
-decoy's events; the only field is `SmtpCommand` (the recorded `MAIL FROM` or
-`RCPT TO` line).
+decoy's events. Fields: `SmtpCommand` (the recorded line), `SmtpEvent`
+(`envelope` for `MAIL FROM` and `RCPT TO`, `unknown-command` for a line that is
+no command) and `SmtpAfterMessage` (that session had delivered a message).
+`service: mqtt` runs on Zeek's subscribe records of the MQTT decoy; the only
+field is `Topic` (a requested topic filter, exact values only), and a session
+gives one detection however often it subscribes.
+
+## Outside lookups
+
+`feeds/upstream-reputation-feeds.py` queues addresses, file hashes and names
+for the providers within each provider's own budget. Besides the busiest ones,
+every run queues one page of all addresses seen since the last one
+(`candidates --rare`, `0` turns it off). A share of each budget goes to the
+longest-waiting item instead of the busiest; `APIARY_LOOKUP_WAIT_SHARE` in
+`/etc/default/apiary-feeds` sets it, for example `0.2,crowdsec=0.3`. A request
+that waits seven days is dropped and counted, never turned into a verdict.
+VirusTotal is asked about file checksums only (nothing is uploaded), newest
+files first and those another source already knows last, up to the daily
+allowance the key has (read from the provider once a day, 10 until it answers).
 
 ## Deploying
 
