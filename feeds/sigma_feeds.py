@@ -948,14 +948,31 @@ def scroll(es: Es, index: str, body: dict):
                 raise
 
 
-def sigma_recheck(root: str, es: Es, days: int = 30, apply: bool = False) -> dict:
+def record_action(
+    root: str, account: str, action: str, target: str, count: dict, result: str
+) -> dict:
+    """Who changed what: one line per action in <root>/sigma/actions.log."""
+    row = {"time": now(), "account": account, "action": action, "target": target}
+    row |= {"count": count, "result": result}
+    os.makedirs(os.path.join(root, "sigma"), exist_ok=True)
+    with open(os.path.join(root, "sigma", "actions.log"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+    return row
+
+
+def sigma_recheck(
+    root: str, es: Es, days: int = 30, apply: bool = False, changed: dict | None = None
+) -> dict:
     """Judge the stored detections again with the active queries.
 
     A detection whose event is still there but no longer matches gets
     detection.withdrawn_at and a reason; nothing is deleted. A detection whose
     event is gone cannot be judged and stays as it is. Of the matching events
     without a detection the newest are stored, as many as sigma-run would.
+    `changed` counts what was written, also when a later rule fails.
     """
+    changed = {} if changed is None else changed
+    changed |= {"withdrawn": 0, "added": 0}
     urf = _urf()
     rdir, man = urf.active_release(root, "sigma")
     queries = urf.read_json(root, os.path.join(rdir, "queries.json"))
@@ -1041,6 +1058,7 @@ def sigma_recheck(root: str, es: Es, days: int = 30, apply: bool = False) -> dic
                 out = es.req("POST", f"/{DETECTIONS_INDEX}/_bulk", ndjson=lines)
                 if out.get("errors"):
                     raise ValueError(f"marking failed for rule {q['rule']['id']}")
+                changed["withdrawn"] += len(withdraw[i : i + 1000])
             for i in range(0, len(missing[:MAX_HITS_PER_RULE]), 100):
                 f = [
                     *query_filters(q, rng),
@@ -1050,6 +1068,7 @@ def sigma_recheck(root: str, es: Es, days: int = 30, apply: bool = False) -> dic
                 res = es.req("POST", f"/{q['index']}/_search?ignore_unavailable=true", page)
                 if error := store(es, q, res["hits"]["hits"], man["version"]):
                     raise ValueError(f"storing failed for rule {q['rule']['id']}: {error}")
+                changed["added"] += len(res["hits"]["hits"])
         if active or found:
             rows.append(
                 {
@@ -1295,6 +1314,7 @@ def add_commands(sub) -> None:
     sr.add_argument("--root", required=True)
     sr.add_argument("--days", type=int, default=30)
     sr.add_argument("--apply", action="store_true", help="mark; without it only the counts")
+    sr.add_argument("--account", default="", help="who does this, for the log; needed by --apply")
     sa = sub.add_parser("sigma-activate")
     sa.add_argument("--root", required=True)
     sa.add_argument("--release", required=True)
@@ -1311,7 +1331,22 @@ def add_commands(sub) -> None:
 def run(a) -> int:
     urf = _urf()
     if a.cmd == "sigma-recheck":
-        print(json.dumps(sigma_recheck(a.root, Es(), a.days, a.apply)))
+        if a.apply and not a.account.strip():
+            print("sigma-recheck: --apply needs --account NAME, for the log", file=sys.stderr)
+            return 2
+        changed: dict = {}
+        result = "stopped"
+        try:
+            print(json.dumps(sigma_recheck(a.root, Es(), a.days, a.apply, changed)))
+            result = "ok"
+        except Exception as e:
+            result = f"failed: {type(e).__name__}: {e}"[:300]
+            raise
+        finally:
+            if a.apply:
+                target = f"{DETECTIONS_INDEX}, last {a.days} days"
+                row = record_action(a.root, a.account.strip(), a.cmd, target, changed, result)
+                print(json.dumps(row), file=sys.stderr)
         return 0
     if a.cmd == "sigma-fetch":
         try:

@@ -5,6 +5,7 @@ instead, and a rule that would still need such a search is refused.
 
 The conversions need pySigma: tests/sigma.sh runs this file in the Sigma image."""
 
+import argparse
 import importlib.util
 import json
 import tempfile
@@ -169,6 +170,31 @@ class RunTest(unittest.TestCase):
             self.assertEqual(stored, [detection("new")["_id"]] if apply else [])
             marked = [w["update"]["_id"] for w in es.written if "update" in w]
             self.assertEqual(marked, [detection("no")["_id"]] if apply else [])
+
+    def test_a_recheck_that_marks_is_logged_with_the_account_even_if_it_fails(self):
+        def run(account, broken=False):
+            def recheck(root, es, days, apply, changed):
+                changed |= {"withdrawn": 3, "added": 1}
+                if broken:
+                    raise ValueError("marking failed")
+                return {}
+
+            a = argparse.Namespace(cmd="sigma-recheck", root=self.root, days=60, apply=True, account=account)  # fmt: skip
+            with patch.object(feeds, "sigma_recheck", recheck), patch.object(feeds, "Es"), patch.object(feeds, "_urf"):  # fmt: skip
+                return feeds.run(a)
+
+        log = Path(self.root) / "sigma" / "actions.log"
+        self.assertEqual(run(" "), 2)
+        self.assertFalse(log.exists())
+        self.assertEqual(run("someone"), 0)
+        with self.assertRaises(ValueError):
+            run("someone", broken=True)
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([r["result"] for r in rows], ["ok", "failed: ValueError: marking failed"])
+        for row in rows:
+            self.assertEqual((row["account"], row["action"]), ("someone", "sigma-recheck"))
+            self.assertEqual(row["count"], {"withdrawn": 3, "added": 1})
+            self.assertIn(feeds.DETECTIONS_INDEX, row["target"])
 
 
 if __name__ == "__main__":
