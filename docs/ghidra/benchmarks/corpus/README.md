@@ -336,7 +336,7 @@ under the current matcher into a fresh `docs/benchmarks/runs/pre-2393-regen-*`
 directory, reads the sources without ever writing them, and exits 0 with a
 warning when the adjudicator's embedding model is unreachable (#2556).
 
-## CI verification (`validate_manifest.py`, `ci_verify.sh`, `.github/workflows/quality.yml`)
+## CI verification (`validate_manifest.py`, `ci_verify.sh`, `.github/workflows/corpus.yml`)
 
 Two layers, matching #159's "CI verifies provenance, fixture safety,
 hashes, and reproducible generation":
@@ -355,12 +355,10 @@ hashes, and reproducible generation":
   section below lists, rebuilds the entire corpus from source, and fails if
   the rebuild does not reproduce the committed `manifest.json`
   byte-for-byte. Then runs `verify_semantics.py`'s executable checks
-  against the freshly rebuilt corpus. CI installs the packages with
-  `--install-only` in a cached image layer and verifies in a fresh container of
-  that image with `--toolchain-installed` (#4995).
+  against the freshly rebuilt corpus.
 
-Wired into `.github/workflows/quality.yml`'s `scripts-and-compose` job,
-next to the existing YARA-corpus verification step it mirrors the shape of.
+`.github/workflows/corpus.yml` runs it on every change below
+`ghidra/benchmarks/corpus/` and once a week.
 
 ## Acceptance criteria
 
@@ -389,7 +387,7 @@ Direct mapping to #159's own checklist:
   for both the original 8 cases and the 9 added since.
 - [x] **CI verifies provenance, fixture safety, hashes, and reproducible
   generation.** `validate_manifest.py` + `ci_verify.sh`, wired into
-  `quality.yml`.
+  `corpus.yml`.
 - [x] **The selected #144 Rev·Deck model is recorded as the baseline on the
   new corpus.** `record_baseline.py` / `baseline_results.json`, 81.2%.
 - [x] **Documentation states exactly what the corpus can and cannot
