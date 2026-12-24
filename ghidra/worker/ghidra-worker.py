@@ -3980,6 +3980,9 @@ def request_problem(request: Path, key: str) -> str:
     (contract/runs.json), and an option it doesn't know must never be ignored."""
     if not SAMPLE_KEY_RE.match(key):
         return "the name is not a sample hash"
+    # A link to nowhere would raise in stat() and stop the queue at every start.
+    if request.is_symlink() or not request.is_file():
+        return "it is not a plain file"
     if request.stat().st_size:
         return "it carries options, and this worker knows none"
     return ""
