@@ -1,0 +1,36 @@
+title: Line that is no mail command after a delivered message
+id: 1e761683-41f5-4cab-be78-67bbf2a35fa8
+status: experimental
+description: >
+  A mail session has delivered a message and then sends a line that is no SMTP
+  command. A mail client does not do that; it is what a request smuggled behind
+  the end of a message, or a tool that only borrowed a mail dialogue to get
+  through, leaves behind.
+references:
+  - https://github.com/Xore-Inc/APIARY/issues/3489
+author: APIARY
+date: 2026-12-24
+tags:
+  - attack.initial-access
+  - attack.t1190
+logsource:
+  product: apiary
+  service: smtp
+detection:
+  selection:
+    SmtpEvent: unknown-command
+    SmtpAfterMessage: true
+  mail_verbs:
+    SmtpCommand|startswith:
+      - 'help'
+      - 'expn'
+      - 'etrn'
+      - 'bdat'
+      - 'turn'
+      - 'send'
+      - 'soml'
+      - 'saml'
+  condition: selection and not mail_verbs
+falsepositives:
+  - A hand-typed session that mistypes a command after its message
+level: medium

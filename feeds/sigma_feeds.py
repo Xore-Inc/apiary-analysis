@@ -24,7 +24,7 @@ Targets (index pattern, extra filter, Sigma field -> our field):
   shell       honeypot-v2-*                    linux process_creation
                                                (cowrie: CommandLine only)
   smtp        honeypot-v2-*  mail decoy        apiary/smtp (our own rules in
-                                               sigma-rules/: SmtpCommand)
+                                               sigma-rules/: Smtp* fields)
 """
 
 from __future__ import annotations
@@ -144,7 +144,11 @@ TRAEFIK = {
 SHELL = {"CommandLine": "process.command_line"}
 MQTT = {"Topic": "zeek.topics"}
 # The ingest pipeline copies the envelope line here; honeypot.* is flattened.
-SMTP = {"SmtpCommand": "process.command_line"}
+SMTP = {
+    "SmtpCommand": "process.command_line",
+    "SmtpEvent": "honeypot.event",
+    "SmtpAfterMessage": "honeypot.after_message",
+}
 
 DETECTIONS_INDEX = "apiary-detections-v1"
 MAX_HITS_PER_RULE = 500

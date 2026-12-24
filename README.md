@@ -42,10 +42,12 @@ Needed: Python 3.15 with `pytest`, `pyyaml`, `jsonschema` and `lief`, and the re
 
 `feeds/sigma-rules/*.yml` are installed beside the feed code and built with
 every release. Log source `product: apiary`, `service: smtp` runs on the mail
-decoy's events; the only field is `SmtpCommand` (the recorded `MAIL FROM` or
-`RCPT TO` line). `service: mqtt` runs on Zeek's subscribe records of the MQTT
-decoy; the only field is `Topic` (a requested topic filter, exact values only),
-and a session gives one detection however often it subscribes.
+decoy's events. Fields: `SmtpCommand` (the recorded line), `SmtpEvent`
+(`envelope` for `MAIL FROM` and `RCPT TO`, `unknown-command` for a line that is
+no command) and `SmtpAfterMessage` (that session had delivered a message).
+`service: mqtt` runs on Zeek's subscribe records of the MQTT decoy; the only
+field is `Topic` (a requested topic filter, exact values only), and a session
+gives one detection however often it subscribes.
 
 ## Deploying
 
