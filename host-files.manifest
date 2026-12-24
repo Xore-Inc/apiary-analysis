@@ -30,6 +30,7 @@ homeserver	/opt/honeypot-ghidra/worker/revdeck_followup.py	ghidra/worker/revdeck
 homeserver	/opt/honeypot-ghidra/worker/revdeck_profiles.py	ghidra/worker/revdeck_profiles.py
 homeserver	/opt/honeypot-ghidra/worker/sigma_events.py	ghidra/worker/sigma_events.py
 homeserver	/opt/honeypot-ghidra/worker/sigma_lint.py	ghidra/worker/sigma_lint.py
+homeserver	/opt/honeypot-ghidra/worker/static_stages.py	ghidra/worker/static_stages.py
 homeserver	/usr/local/libexec/apiary-feeds/apiary-feeds-run.sh	feeds/apiary-feeds-run.sh
 homeserver	/usr/local/libexec/apiary-feeds/sigma_feeds.py	feeds/sigma_feeds.py
 homeserver	/usr/local/libexec/apiary-feeds/upstream-knowledge-sync.py	feeds/upstream-knowledge-sync.py
