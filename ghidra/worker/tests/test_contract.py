@@ -180,6 +180,20 @@ class ContractTest(unittest.TestCase):
         name = run["result"]["name"].replace("{sha256}", SHA)
         self.check("statictools", json.loads((self.dir / "results" / name).read_text()))
 
+    def test_a_request_that_is_no_plain_file_does_not_stop_the_queue(self):
+        spool = self.dir / "requests"
+        spool.mkdir()
+        (spool / f"{SHA}.request").symlink_to(self.dir / "gone")
+        (spool / f"{'b' * 64}.request").symlink_to(self.sample)
+        (spool / f"{'c' * 64}.request").mkdir()
+        with (
+            patch.object(worker, "REVDECK_REQUEST_DIR", str(spool)),
+            patch.object(worker, "REVDECK_RESULTS_DIR", str(self.dir / "results")),
+        ):
+            worker.drain_revdeck()
+        left = sorted(p.name for p in spool.iterdir())
+        self.assertEqual(left, [f"{k}.request.invalid" for k in (SHA, "b" * 64, "c" * 64)])
+
     def test_every_route_refuses_options(self):
         for name in ("drain", "drain_revdeck", "drain_statictools"):
             self.assertIn("request_problem", getattr(worker, name).__code__.co_names, name)
