@@ -768,3 +768,175 @@ def test_a_feed_download_retries_a_stall_or_a_5xx_but_not_a_4xx():
         assert len(calls) == urf.FEED_ATTEMPTS
     finally:
         urf.http, urf._sleep = old_http, old_sleep
+
+
+def _ips(start, count, priority):
+    return [{"type": "ip", "value": f"8.8.{start}.{i}", "priority": priority} for i in range(count)]
+
+
+def _found_nothing():
+    return Fake(lambda url, n: (404, {}, {}))
+
+
+def _asked(fake):
+    return [urlsplit(url).query.split("ipAddress=")[1].split("&")[0] for url, _, _ in fake.calls]
+
+
+def test_a_share_of_the_budget_goes_to_the_longest_waiting_and_either_order_borrows():
+    # APIARY#4657: by priority alone a quiet address is never reached while busy
+    # ones keep arriving.
+    saved = dict(urf.PROVIDERS["abuseipdb"])
+    urf.PROVIDERS["abuseipdb"].update(limit=10, interval=0.0)
+    try:
+        for share, quiet in (("0", 0), ("0.2", 2), ("1", 10)):
+            clock = Clock()
+            with tempfile.TemporaryDirectory() as d:
+                kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+                db = urf.open_db(d)
+                urf.enqueue(db, _ips(1, 20, 1), clock.t - 3600, set(), set(), {"abuseipdb"})
+                urf.enqueue(db, _ips(2, 20, 100), clock.t, set(), set(), {"abuseipdb"})
+                db.close()
+                fake = _found_nothing()
+                urf.http, old = fake, urf.http
+                try:
+                    urf.lookup_pass(
+                        d,
+                        None,
+                        3600,
+                        {"abuseipdb"},
+                        kd,
+                        sleep=clock.sleep,
+                        clock=clock,
+                        shares=urf.wait_shares(share),
+                    )
+                finally:
+                    urf.http = old
+                asked = _asked(fake)
+                assert len(asked) == 10, "the same budget whatever the share"
+                assert sum(a.startswith("8.8.1.") for a in asked) == quiet, share
+        # Nothing has waited longer than anything else: the whole budget is used.
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as d:
+            kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+            fake = _found_nothing()
+            run_pass(d, kd, _ips(2, 20, 100), fake, clock, only={"abuseipdb"})
+            assert len(fake.calls) == 10
+    finally:
+        urf.PROVIDERS["abuseipdb"].update(saved)
+
+
+def test_shares_are_configurable_per_provider():
+    shares = urf.wait_shares("0.1,crowdsec=0.5")
+    assert shares["abuseipdb"] == 0.1 and shares["crowdsec"] == 0.5
+    assert urf.wait_shares("")["otx"] == urf.WAIT_SHARE
+    for bad in ("2", "nobody=0.1", "x", "-0.1"):
+        try:
+            urf.wait_shares(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def test_expiry_writes_no_verdict_and_is_counted():
+    clock = Clock()
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        urf.enqueue(db, _ips(1, 3, 1), clock.t, set(), set(), {"abuseipdb"})
+        later = clock.t + 8 * 86400
+        urf.enqueue(db, [], later, set(), set(), {"abuseipdb"})
+        urf.enqueue(db, [], later, set(), set(), {"abuseipdb"})
+        assert urf.used(db, "abuseipdb:expired", "week", later) == 3
+        assert db.execute("SELECT COUNT(*) FROM queue").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM cache").fetchone()[0] == 0
+
+
+class Composite:
+    """Answers composite pages over a fixed list of addresses."""
+
+    def __init__(self, ips):
+        self.ips, self.bodies = ips, []
+
+    def req(self, method, path, body):
+        self.bodies.append(body)
+        agg = body["aggs"]["v"]["composite"]
+        rest = [i for i in self.ips if i > agg.get("after", {}).get("ip", "")]
+        page = rest[: agg["size"]]
+        out = {"buckets": [{"key": {"ip": i}, "doc_count": 1} for i in page]}
+        if page:
+            out["after_key"] = {"ip": page[-1]}
+        return {"aggregations": {"v": out}}
+
+
+def test_the_rare_sweep_reads_a_closed_slice_page_by_page_and_then_the_next():
+    es = Composite([f"8.8.4.{i}" for i in range(1, 6)])
+    now = 1_800_000_000.0
+    seen, cursor = [], {}
+    for _ in range(3):
+        page, cursor = urf.rare_addresses(es, cursor, 2, now)
+        seen += [b["key"]["ip"] for b in page]
+    assert seen == es.ips and cursor["after"] is None
+    ranges = [b["query"]["bool"]["filter"][0]["range"]["@timestamp"] for b in es.bodies]
+    assert ranges == [{"gte": urf.iso(now - 86400), "lt": urf.iso(now - 900)}] * 3
+    _, later = urf.rare_addresses(es, cursor, 2, now + 3600)
+    assert later["from"] == cursor["to"] and later["to"] == urf.iso(now + 2700)
+    # A cursor left behind for weeks starts no further back than the queue keeps.
+    _, stale = urf.rare_addresses(es, {"to": urf.iso(now - 90 * 86400)}, 2, now)
+    assert stale["from"] == urf.iso(now - 7 * 86400)
+    # No closed time since the last slice: no search.
+    before = len(es.bodies)
+    assert urf.rare_addresses(es, {"to": urf.iso(now - 900)}, 2, now)[0] == []
+    assert len(es.bodies) == before
+
+
+def test_the_sweep_moves_on_only_after_its_addresses_are_queued():
+    clock = Clock()
+    cursor = {"from": "a", "to": "b", "after": {"ip": "8.8.1.0"}}
+    with tempfile.TemporaryDirectory() as d:
+        kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+        cpath = Path(d, "candidates.json")
+        cpath.write_text(json.dumps({"candidates": _ips(1, 2, 1), "rare_cursor": cursor}))
+        real = urf.enqueue
+
+        def dies(*a, **k):
+            raise OSError("restart")
+
+        urf.enqueue = dies
+        try:
+            urf.lookup_pass(d, str(cpath), 0, None, kd, sleep=clock.sleep, clock=clock)
+        except OSError:
+            pass
+        finally:
+            urf.enqueue = real
+        assert not Path(d, "rare-cursor.json").exists()
+        urf.lookup_pass(d, str(cpath), 0, None, kd, sleep=clock.sleep, clock=clock)
+        assert json.loads(Path(d, "rare-cursor.json").read_text()) == cursor
+
+
+def test_candidates_holds_the_quiet_page_before_the_busiest_list():
+    class Es(Composite):
+        def req(self, method, path, body):
+            aggs = body["aggs"]["v"]
+            if "composite" in aggs:
+                return super().req(method, path, body)
+            busy = [{"key": "8.8.4.1", "doc_count": 900}]
+            return {
+                "aggregations": {
+                    "v": {"buckets": busy if aggs["terms"]["field"] == "source.ip" else []}
+                }
+            }
+
+    old = urf.K.es_from_env
+    urf.K.es_from_env = lambda: Es(["10.0.0.1", "8.8.4.1", "8.8.4.2"])
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "candidates.json")
+            assert urf.main(["candidates", "--root", d, "--out", out]) == 0
+            data = json.loads(Path(out).read_text())
+    finally:
+        urf.K.es_from_env = old
+    assert [(c["value"], c["priority"]) for c in data["candidates"]] == [
+        ("8.8.4.1", 1),
+        ("8.8.4.2", 1),
+        ("8.8.4.1", 900),
+    ]
+    assert data["rare_cursor"]["after"] is None

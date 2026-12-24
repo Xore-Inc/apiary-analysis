@@ -45,6 +45,16 @@ every release. Log source `product: apiary`, `service: smtp` runs on the mail
 decoy's events; the only field is `SmtpCommand` (the recorded `MAIL FROM` or
 `RCPT TO` line).
 
+## Outside lookups
+
+`feeds/upstream-reputation-feeds.py` queues addresses, file hashes and names
+for the providers within each provider's own budget. Besides the busiest ones,
+every run queues one page of all addresses seen since the last one
+(`candidates --rare`, `0` turns it off). A share of each budget goes to the
+longest-waiting item instead of the busiest; `APIARY_LOOKUP_WAIT_SHARE` in
+`/etc/default/apiary-feeds` sets it, for example `0.2,crowdsec=0.3`. A request
+that waits seven days is dropped and counted, never turned into a verdict.
+
 ## Deploying
 
 An image is built on `main` and pinned by digest in `stacks/<name>/stack.yml`
