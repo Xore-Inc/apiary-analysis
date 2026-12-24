@@ -1,0 +1,8 @@
+# One entry per hash-pinned lock: a folder with requirements.txt, then extra resolver
+# flags (apiary-build tools/python-locks.sh).
+auth-events-worker
+vault-worker
+llm-worker
+# The PyTorch CPU index and PyPI both list some packages: pip's resolution, best
+# version across both, as the CI test install does.
+ml-worker --index-strategy unsafe-best-match

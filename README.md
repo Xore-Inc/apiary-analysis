@@ -32,7 +32,7 @@ tests/run.sh ghidra/worker      the tests below a path
 tests/run.sh ml-worker          needs ml-worker/requirements.lock installed
 ruff check . && ruff format .
 shfmt -i 2 -ci -w <script>
-scripts/python-locks.sh --write after a change to a requirements.txt
+../apiary-build/tools/python-locks.sh --write after a change to a requirements.txt
 ```
 
 Needed: Python 3.15 with `pytest`, `pyyaml`, `jsonschema` and `lief`, and the requirements of
