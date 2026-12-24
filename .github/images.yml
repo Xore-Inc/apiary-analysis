@@ -1,3 +1,28 @@
-# One row per image (rules: README.md of Xore-Inc/apiary-build). An image is listed here only
-# once this repository publishes it; until then APIARY does, and never both.
-images: []
+# One row per image (rules: README.md of Xore-Inc/apiary-build), published as
+# ghcr.io/xore-inc/honeypot-<image>. APIARY stops building an image before its row is
+# merged here: one publisher per package.
+images:
+  - image: auth-events-worker
+    context: auth-events-worker
+    smoke: tests/smoke.sh
+  - image: ghidra
+    context: ghidra/service
+    smoke: tests/smoke.sh
+  - image: ghidra-statictools
+    context: ghidra/statictools
+    smoke: tests/smoke.sh
+  - image: llm-worker
+    context: llm-worker
+    smoke: tests/smoke.sh
+  - image: ml-worker
+    context: ml-worker
+    smoke: tests/smoke.sh
+  - image: revdeck
+    context: ghidra/revdeck-proxyfix
+    smoke: tests/smoke.sh
+  - image: vault-worker
+    context: vault-worker
+    smoke: tests/smoke.sh
+  - image: yara-scanner
+    context: payload-analysis/yara
+    smoke: tests/smoke.sh
