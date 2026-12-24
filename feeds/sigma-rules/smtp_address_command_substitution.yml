@@ -18,6 +18,7 @@ logsource:
   service: smtp
 detection:
   selection:
+    SmtpEvent: envelope
     SmtpCommand|contains:
       - '$('
       - '${'

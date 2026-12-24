@@ -42,8 +42,9 @@ Needed: Python 3.15 with `pytest`, `pyyaml`, `jsonschema` and `lief`, and the re
 
 `feeds/sigma-rules/*.yml` are installed beside the feed code and built with
 every release. Log source `product: apiary`, `service: smtp` runs on the mail
-decoy's events; the only field is `SmtpCommand` (the recorded `MAIL FROM` or
-`RCPT TO` line).
+decoy's events. Fields: `SmtpCommand` (the recorded line), `SmtpEvent`
+(`envelope` for `MAIL FROM` and `RCPT TO`, `unknown-command` for a line that is
+no command) and `SmtpAfterMessage` (that session had delivered a message).
 
 ## Deploying
 
