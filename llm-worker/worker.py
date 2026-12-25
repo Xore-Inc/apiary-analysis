@@ -883,6 +883,15 @@ def engagement_report_path(path: str | None) -> Path:
     return Path(path)
 
 
+# As many events as one analysis names. The session's page has them all.
+MAX_EVENT_IDS = 20
+
+
+def stored_event_ids(value: Any) -> list[str]:
+    ids = value if isinstance(value, list) else []
+    return [event_id for event_id in ids if isinstance(event_id, str)][:MAX_EVENT_IDS]
+
+
 @dataclass
 class SessionAccumulator:
     session_id: str
@@ -898,6 +907,9 @@ class SessionAccumulator:
     terminal_observation: str = TERMINAL_OBSERVATION_OPEN
     capture_coverage: str = CAPTURE_COVERAGE_MISSING
     event_hashes: list[str] = field(default_factory=list)
+    sensor: str = ""
+    command_event_ids: list[str] = field(default_factory=list)
+    other_event_ids: list[str] = field(default_factory=list)
     finalized: bool = False
     attempts: int = 0
 
@@ -927,6 +939,9 @@ class SessionAccumulator:
             event_hashes=[
                 str(value) for value in source.get("event_hashes", []) if isinstance(value, str)
             ][-400:],
+            sensor=str(source.get("sensor") or ""),
+            command_event_ids=stored_event_ids(source.get("command_event_ids")),
+            other_event_ids=stored_event_ids(source.get("other_event_ids")),
             finalized=bool(source.get("finalized")),
             attempts=max(0, int(source.get("attempts") or 0)),
         )
@@ -934,6 +949,12 @@ class SessionAccumulator:
     @property
     def state_id(self) -> str:
         return "session-" + hashlib.sha256(self.session_id.encode()).hexdigest()
+
+    @property
+    def event_ids(self) -> list[str]:
+        """The events the verdict rests on: the commands the model was shown,
+        then the rest of the session."""
+        return (self.command_event_ids + self.other_event_ids)[:MAX_EVENT_IDS]
 
     def add_event(self, hit: dict[str, Any], max_content_chars: int) -> None:
         raw_source = hit.get("_source")
@@ -959,7 +980,13 @@ class SessionAccumulator:
         event_id = bounded_string(nested(source, "honeypot", "eventid"), 120).lower()
         if event_id == "cowrie.login.success":
             self.auth_success = True
-        if event_id in {"cowrie.command.input", "cowrie.command.failed"}:
+        is_command = event_id in {"cowrie.command.input", "cowrie.command.failed"}
+        self.sensor = self.sensor or bounded_string(nested(source, "event", "sensor"), 120)
+        document_id = bounded_string(hit.get("_id"), 512)
+        ids = self.command_event_ids if is_command else self.other_event_ids
+        if document_id and len(ids) < MAX_EVENT_IDS:
+            ids.append(document_id)
+        if is_command:
             command = (
                 nested(source, "process", "command_line")
                 or nested(source, "honeypot", "input")
@@ -1001,6 +1028,9 @@ class SessionAccumulator:
             "terminal_observation": self.terminal_observation,
             "capture_coverage": self.capture_coverage,
             "event_hashes": self.event_hashes,
+            "sensor": self.sensor,
+            "command_event_ids": self.command_event_ids,
+            "other_event_ids": self.other_event_ids,
             "finalized": self.finalized,
             "attempts": self.attempts,
             "updated_at": iso_now(),
@@ -1064,6 +1094,7 @@ def analysis_mapping() -> dict[str, Any]:
                 "embedding_model": {"type": "keyword"},
                 "embedding_model_digest": {"type": "keyword"},
                 **CACHE_FIELDS,
+                **REFERENCE_FIELDS,
             },
         }
     }
@@ -1077,6 +1108,21 @@ CACHE_FIELDS: dict[str, Any] = {
     "transcript_key": {"type": "keyword"},
     "cache_hit": {"type": "boolean"},
     "reused_from": {"type": "keyword"},
+}
+
+# APIARY#5328: which sensor and which events (Elasticsearch document ids) a
+# session's verdict rests on, so that it can be followed to them. The ids stay
+# when the events have expired.
+REFERENCE_FIELDS: dict[str, Any] = {
+    "sensor": {"type": "keyword"},
+    "event_ids": {"type": "keyword"},
+}
+
+# The same for a session that is still being collected.
+STATE_REFERENCE_FIELDS: dict[str, Any] = {
+    "sensor": {"type": "keyword"},
+    "command_event_ids": {"type": "keyword", "index": False, "doc_values": False},
+    "other_event_ids": {"type": "keyword", "index": False, "doc_values": False},
 }
 
 
@@ -1103,6 +1149,7 @@ def state_mapping() -> dict[str, Any]:
                 "last_processed": {"type": "date"},
                 "updated_at": {"type": "date"},
                 "last_report_date": {"type": "date"},
+                **STATE_REFERENCE_FIELDS,
             }
         }
     }
@@ -1143,11 +1190,16 @@ class LLMWorker:
             self.es.indices.create(index=ANALYSIS_INDEX, body=analysis_mapping())
         else:
             # dynamic:strict -- an index created before #4252 must learn the
-            # cache fields before the first document carrying them. Additive
-            # and idempotent.
-            self.es.indices.put_mapping(index=ANALYSIS_INDEX, properties=CACHE_FIELDS)
+            # cache fields before the first document carrying them, and one
+            # from before APIARY#5328 the reference fields. Additive and
+            # idempotent.
+            self.es.indices.put_mapping(
+                index=ANALYSIS_INDEX, properties={**CACHE_FIELDS, **REFERENCE_FIELDS}
+            )
         if not self.es.indices.exists(index=STATE_INDEX):
             self.es.indices.create(index=STATE_INDEX, body=state_mapping())
+        else:
+            self.es.indices.put_mapping(index=STATE_INDEX, properties=STATE_REFERENCE_FIELDS)
 
     def load_checkpoint(self, job: str) -> str:
         assert self.es is not None
@@ -1544,6 +1596,8 @@ class LLMWorker:
                         "source_id": accumulator.session_id,
                         "session_id": accumulator.session_id,
                         "src_ip": accumulator.src_ip,
+                        "sensor": accumulator.sensor,
+                        "event_ids": accumulator.event_ids,
                         "model_severity": raw_annotation.severity,
                         "deterministic_flags": flags,
                         "transcript_key": key,

@@ -261,6 +261,11 @@ prompt version starts a new key, and copies are never reused, so a verdict
 is re-asked at least once per TTL. `LLM_TRANSCRIPT_CACHE_ENABLED=false`
 turns it off; a failed lookup only means the model is asked.
 
+Each session analysis names what it rests on (APIARY#5328): `sensor`, and in
+`event_ids` the Elasticsearch ids of at most 20 of its events, the commands
+first. A reused verdict names its own session's events. The ids stay when the
+events have expired.
+
 Hard rules:
 
 - `OLLAMA_MAX_LOADED_MODELS=1` and `OLLAMA_NUM_PARALLEL=1` — serialize
