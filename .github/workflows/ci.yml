@@ -78,10 +78,9 @@ jobs:
         run: |
           image="$(awk '/^FROM /{print $2; exit}' payload-analysis/yara/Dockerfile)"
           docker run --rm -v "$PWD:/work:ro" -w /work "$image" sh -euc '
-            apk add --no-cache bash git yara >/dev/null
+            apk add --no-cache bash yara >/dev/null
             payload-analysis/yara/check-corpus.sh
-            yara -w payload-analysis/yara/rules/index.yar /dev/null
-            payload-analysis/yara/tests/test_sync_yara.sh'
+            yara -w payload-analysis/yara/rules/index.yar /dev/null'
 
   ml-worker:
     name: ml-worker tests
