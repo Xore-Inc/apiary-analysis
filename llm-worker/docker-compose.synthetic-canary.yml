@@ -28,6 +28,8 @@ services:
       - llm-backend
 
 networks:
+  # The llm stack's attachable overlay (stacks/llm); its Ollama answers
+  # there as `ollama`.
   llm-backend:
-    name: honeypot-llm
+    name: llm_ollama
     external: true

@@ -56,7 +56,7 @@ class GhidraStackTest(unittest.TestCase):
         self.assertEqual(service["secrets"][0]["uid"], "65532")
         self.assertEqual(revdeck["secrets"][0]["uid"], "10001")
 
-    def test_compose_volumes_kept_by_name(self) -> None:
+    def test_existing_volumes_kept_by_name(self) -> None:
         vols = self.doc["volumes"]
         self.assertEqual(
             {v["name"] for v in vols.values()},

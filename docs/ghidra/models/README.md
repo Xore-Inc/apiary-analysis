@@ -11,9 +11,14 @@ The installer enables `honeypot-model-drift.timer`. It checks on boot and every 
 ```sh
 python3 /opt/honeypot-ghidra/models/model-governance.py check-runtime \
   --manifest /opt/honeypot-ghidra/models/approved-models.json \
+  --service llm_ollama \
   --status-file /var/lib/honeypot-ghidra/model-status.json \
   --warn-only
 ```
+
+`--service` inspects the running task of the `llm` swarm stack (and reads the
+card from its device mount). `--container` names a plain container instead and
+is only for the legacy Compose Ollama.
 
 The status file contains only state and reason codes. It contains no prompts, model replies, captured data, container paths, or credentials, and is written owner-only mode `0600`. If a dashboard later needs it, expose only the sanitized object through a privileged read-only endpoint; do not mount or relax the host file. `approved`, `drift`, and `unavailable` are advisory states: the service exits successfully with `--warn-only`, so an LLM problem never stops ingestion or deterministic analysis. Omit `--warn-only` in an operator check when drift should produce a non-zero exit status. The command only reads `/api/version`, `/api/tags`, Docker inspection metadata, and `nvidia-smi` telemetry.
 
@@ -100,4 +105,4 @@ python3 ghidra/models/model-governance.py rollback \
 
 After promotion or rollback, deploy the two reviewed files, run `check-runtime` without `--warn-only`, and exercise each consumer. Rev·Deck's upstream client does not expose all generation controls; the manifest records those fields as upstream-controlled instead of pretending they are fixed. Its qualification request sends no sampling either, as the client does, so only the window and output budget are fixed there.
 
-Deploying also drops the manifest and the synthetic-canary overlay under `/opt/honeypot-ghidra/models/`, which `honeypot-llm-injection-suite.path` watches. So a promotion or rollback re-runs the behavioral prompt-injection corpus (#3334) against the newly pinned model without anyone remembering to ask, alongside the weekly run that catches decay on a host nobody touched. That corpus is the `sessions`-slot consumer of this manifest; see [`llm-injection-suite-record.md`](../../llm-injection-suite-record.md).
+Deploying also drops the manifest and the synthetic-canary overlay under `/opt/honeypot-ghidra/models/`, which `honeypot-llm-injection-suite.path` watches. So a promotion or rollback re-runs the behavioral prompt-injection corpus (#3334) against the newly pinned model without anyone remembering to ask, alongside the weekly run that catches decay on a host nobody touched. That corpus is the `sessions`-slot consumer of this manifest; see [the worker's README](../../llm-worker/README.md).

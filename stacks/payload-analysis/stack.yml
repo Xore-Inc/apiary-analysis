@@ -1,8 +1,6 @@
 # #4806 (#3587 phase D, step 1): honeypot-payload-analysis (payload-dedupe and
-# yara-scanner) as a stack pinned to the homeserver. Same containers as the
-# services of the same names in arcane/home/honeypot-payload-analysis/compose.yml,
-# which stay defined there as the rollback under the legacy profile (see
-# README.md next to this file).
+# yara-scanner) as a stack pinned to the homeserver. Same containers as under
+# Compose before.
 #
 # Differences a stack forces, and what covers them:
 # - `network_mode: none` has no swarm equivalent (a service can't join `none`,
@@ -104,7 +102,7 @@ services:
         apiary.pause.reason: "pipeline stage, not a decoy; NEVER in scripts/honeypot-pause.sh"
 
   yara-scanner:
-    image: ghcr.io/xore-inc/honeypot-yara-scanner@sha256:fe4e47ef0ae6795752c131ce278958eb3c94a72e3e8af8efa70c6b586369fa86
+    image: ghcr.io/xore-inc/honeypot-yara-scanner@sha256:bac48acc695b69a3256c289db102f590abfcf7059d95983617f9fd1e5664bf71
     user: "0:0"
     read_only: true
     entrypoint:

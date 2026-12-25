@@ -19,14 +19,14 @@ concurrency:
 
 jobs:
   gates:
-    uses: Xore-Inc/apiary-build/.github/workflows/reuse-gates.yml@ef5d316e3a6ede428c35fe3ee53617cc5a2bac7c
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-gates.yml@81f0d5e05da0efd92519f5e202cd217ddae2da7c
     permissions:
       contents: read
       pull-requests: read
 
   main-green:
     if: github.event_name == 'pull_request'
-    uses: Xore-Inc/apiary-build/.github/workflows/reuse-main-green.yml@ef5d316e3a6ede428c35fe3ee53617cc5a2bac7c
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-main-green.yml@81f0d5e05da0efd92519f5e202cd217ddae2da7c
     permissions:
       actions: read
       contents: read
@@ -65,12 +65,14 @@ jobs:
       - name: The LLM worker checks itself
         if: ${{ !cancelled() }}
         run: python llm-worker/worker.py --selftest
+      - name: The injection suite's Compose files are valid
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose -f llm-worker/docker-compose.yml \
+            -f llm-worker/docker-compose.synthetic-canary.yml config --quiet
       - name: Python types
         if: ${{ !cancelled() }}
         run: ty check --python "$VIRTUAL_ENV" --output-format github auth-events-worker vault-worker
-      - name: Python locks match their requirements
-        if: ${{ !cancelled() }}
-        run: scripts/python-locks.sh
       - name: YARA rules compile with the scanner's own yara
         if: ${{ !cancelled() }}
         run: |
@@ -98,7 +100,7 @@ jobs:
           python -m pytest ml-worker/tests -q
 
   images:
-    uses: Xore-Inc/apiary-build/.github/workflows/reuse-images.yml@ef5d316e3a6ede428c35fe3ee53617cc5a2bac7c
+    uses: Xore-Inc/apiary-build/.github/workflows/reuse-images.yml@81f0d5e05da0efd92519f5e202cd217ddae2da7c
     permissions:
       contents: write
       packages: write

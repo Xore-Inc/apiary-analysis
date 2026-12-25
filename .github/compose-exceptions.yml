@@ -1,0 +1,10 @@
+# What the Compose and stack files grant on purpose (apiary-build
+# tools/check-compose-misconfig.py). Reasons carried over from APIARY.
+- file: stacks/llm-worker/stack.yml
+  service: llm-worker
+  rule: C007
+  reason: LLM_OUTPUT_TOKENS is the model's output-length limit (512), not a credential
+- file: stacks/payload-analysis/stack.yml
+  service: yara-scanner
+  rule: C005
+  reason: reads root-owned captured payloads; DAC_READ_SEARCH only (APIARY-4806)

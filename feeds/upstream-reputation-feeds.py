@@ -69,6 +69,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPException
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -379,10 +380,11 @@ def http(
     except urllib.error.HTTPError as e:
         try:
             body = e.read(1 << 20)
-        except OSError:
+        except (OSError, HTTPException):
             body = b""
         return Resp(e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, body)
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError, HTTPException) as e:
+        # HTTPException: a body cut off midway (IncompleteRead) is retried too (#74).
         reason = getattr(e, "reason", e)
         raise OSError(f"{type(reason).__name__}") from None
 

@@ -32,7 +32,7 @@ tests/run.sh ghidra/worker      the tests below a path
 tests/run.sh ml-worker          needs ml-worker/requirements.lock installed
 ruff check . && ruff format .
 shfmt -i 2 -ci -w <script>
-scripts/python-locks.sh --write after a change to a requirements.txt
+../apiary-build/tools/python-locks.sh --write after a change to a requirements.txt
 ```
 
 Needed: Python 3.15 with `pytest`, `pyyaml`, `jsonschema` and `lief`, and the requirements of
@@ -75,5 +75,5 @@ a checkout of this repository.
 
 - [Ghidra and the static tools](docs/ghidra/README.md), [their models](docs/ghidra/models/README.md), [Rev-Deck](docs/ghidra/revdeck/README.md)
 - [The analysis pipeline](docs/README.md), [YARA](docs/yara/README.md), [the GPU queue](docs/gpu-queue/README.md), [the GPU in Swarm](docs/SWARM-GPU.md)
-- LLM: [worker](docs/llm-worker/README.md), [model choice](docs/local-llm-model-evaluation.md), [benchmark](docs/llm-benchmark.md), [inference servers](docs/llm-inference-backend-comparison.md), [injection tests](docs/llm-injection-suite-record.md)
+- LLM: [worker](docs/llm-worker/README.md), [model choice](docs/local-llm-model-evaluation.md), [benchmark](docs/llm-benchmark.md), [injection tests](docs/llm-injection-suite-record.md)
 - ML: [evaluation](docs/ml-worker-evaluation.md), [plan](docs/ml-worker-plan.md), [GPU roadmap](docs/ml-gpu-coordinated-roadmap.md)

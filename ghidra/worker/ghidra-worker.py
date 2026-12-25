@@ -3980,6 +3980,9 @@ def request_problem(request: Path, key: str) -> str:
     (contract/runs.json), and an option it doesn't know must never be ignored."""
     if not SAMPLE_KEY_RE.match(key):
         return "the name is not a sample hash"
+    # A link to nowhere would raise in stat() and stop the queue at every start.
+    if request.is_symlink() or not request.is_file():
+        return "it is not a plain file"
     if request.stat().st_size:
         return "it carries options, and this worker knows none"
     return ""
@@ -4817,9 +4820,35 @@ def drain_until_quiet() -> int:
     return code
 
 
+# #4172: under CI (CI=true) a worker never runs on a live path: a test or a job
+# that left a default in place would work against production.
+LIVE_PATH = re.compile(
+    r"^((/opt/stacks/apiary|/var/dockge|/mnt/usb-recovery|/etc/apiary|/var/lib/apiary|/var/lib/apiary-uploads)(/|$)|/var/lib/honeypot|/etc/honeypot|/run/honeypot|/run/lock/honeypot|/(ghidra|cape|windows-sandbox)-(requests|results))"
+)
+
+
+def refuse_live_paths(*paths: object) -> None:
+    if os.environ.get("CI") != "true" or os.environ.get("APIARY_ALLOW_LIVE_PATHS") == "1":
+        return
+    live = [str(p) for p in paths if p and LIVE_PATH.match(os.path.normpath(str(p)))]
+    if live:
+        raise SystemExit(f"refusing live paths under CI=true (#4172): {', '.join(live)}")
+
+
 def main() -> int:
     if "--selftest" in sys.argv:
         return selftest()
+    refuse_live_paths(
+        REQUEST_DIR,
+        RESULTS_DIR,
+        SAMPLES_DIR,
+        EMBEDDED_DIR,
+        UPLOAD_DIR,
+        LOCK_FILE,
+        STATICTOOLS_LOCK_FILE,
+        REVDECK_REQUEST_DIR,
+        REVDECK_RESULTS_DIR,
+    )
     if "--statictools-plan" in sys.argv:
         return statictools_plan()
     if "--statictools-only" in sys.argv:
