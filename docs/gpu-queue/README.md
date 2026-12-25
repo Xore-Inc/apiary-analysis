@@ -179,8 +179,6 @@ starting a queued one), just a no-op.
 - **Rev·Deck's interactive chat** (the web UI on loopback, driven by hand) has
   no queueing: an interactive session waiting on a queue doesn't have an
   obvious UX. Its automated runs are queued, see above (#4078).
-- **GitHub-analysis publishing** — not GPU-bound itself (it publishes
-  already-computed Ghidra results), out of scope.
 - **Concurrent-model-loading awareness**: the queue only checks free VRAM
   right now, not whether `OLLAMA_MAX_LOADED_MODELS` would actually let two
   jobs' models coexist. `ghidra/benchmarks/probe-gpu-capabilities.py
