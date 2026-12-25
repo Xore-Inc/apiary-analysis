@@ -20,8 +20,8 @@ design, since it reads live malware.
 | Path | Origin |
 | --- | --- |
 | `rules/honeypot.yar` | Ours. Edit freely |
-| `rules/upstream/` | Vendored from [`Xore/Honeypot`](https://github.com/Xore/Honeypot) `yara-rules/`. **Do not edit** — changes here are lost on the next sync |
-| `rules/index.yar` | Generated include list. What the scanner loads |
+| `rules/upstream/` | A frozen copy of the rules that used to live in `Xore/Honeypot` (now archived). A change here has to update `MANIFEST` and the lock too |
+| `rules/index.yar` | Include list. What the scanner loads |
 | `rules/upstream.lock` | The pinned upstream commit and a hash of the vendored tree |
 | `rules/upstream/MANIFEST` | Per-file record of what the pinned upstream commit contained, as vendored vs dropped |
 | `rules/upstream/AUTO_RULES` | The rule names defined under `upstream/auto/` |
@@ -31,35 +31,22 @@ design, since it reads live malware.
 matches the lock and that `index.yar` names exactly the vendored files. It
 skips cleanly if nothing has been vendored.
 
-## Updating the corpus
+## Changing the corpus
 
-```bash
-payload-analysis/yara/sync-yara.sh   # --dry-run to see what would change
-```
+There is no sync: the repository the copy came from is archived, and the public
+`Xore/Honeypot` now holds only the rules we publish. The header lines in
+`index.yar` and `upstream.lock` still name the old sync script.
 
-Needs `yara` or `yarac` on PATH; it refuses to run without one. The new rules
-are loaded once the merged change is built, pinned in
+To change a vendored file, edit it, then update its line in
+`rules/upstream/MANIFEST` and `manifest_sha256` in `rules/upstream.lock`, and
+keep `rules/index.yar` naming exactly the files that exist.
+`payload-analysis/yara/check-corpus.sh` enforces this in CI. A rule file that
+does not compile, or that repeats a rule name, stops the scanner from loading
+the whole set, so CI also compiles the set with the scanner's own yara.
+
+The new rules are loaded once the merged change is built, pinned in
 `stacks/payload-analysis/stack.yml` and deployed. The scanner then reads every
 stored capture again, which takes hours.
-
-### Why files get dropped
-
-yara loads a rule set or refuses to start — one bad rule disables scanning
-entirely rather than degrading to "everything except that rule". So the sync
-compiles every file before adopting it and drops the ones that fail, rather than
-handing the scanner a corpus that will not load. Two things get a file dropped:
-
-- **It does not compile.** yara treats declared-but-unreferenced strings as an
-  error, and an earlier pinned commit had four of upstream's six curated files
-  failing that way. `rules/upstream/DROPPED` records any file the current
-  pinned commit loses and why; it is currently **empty** — all six curated
-  files compile and are vendored. A dropped file comes back automatically once
-  upstream fixes it and the sync is re-run.
-- **It redefines a rule name** already used by `honeypot.yar` or an
-  earlier-sorted upstream file. A duplicate identifier is also a hard error.
-
-Validation uses the same yara the sidecar ships (Alpine's), because "does it
-compile" is only a useful answer from the compiler that will load it.
 
 ## Reading the results
 

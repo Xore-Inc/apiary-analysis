@@ -54,8 +54,37 @@ es_host="${PROBE_REAL_SESSION_ES_HOST:-http://elasticsearch:9200}"
 # executes and what CI tests would need two files to happen.
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# --- es decoy guard (#4012) ---
+# es_refuse_decoy <es-url> [command prefix...]
+# Exits 2 when <es-url> answers as the multipot decoy (Elasticsearch 7.17.9,
+# cluster nexusai-logging-prod), never the real cluster. The real cluster is only
+# reached on the apiary-es overlay, https://elasticsearch:9200, with credentials
+# (docs/elasticsearch-security.md). The probe sends no credentials, so a secured
+# cluster answers 401 and passes. The optional prefix runs curl from the same
+# place the tool's own requests run (ES_EXEC). Copy kept identical in every script
+# that takes an ES URL (scripts/tests/test_4012_es_decoy_guard.py).
+es_refuse_decoy() {
+  local url="$1"; shift
+  local banner scheme rest hostport
+  scheme="${url%%://*}"
+  rest="${url#*://}"
+  rest="${rest##*@}"
+  hostport="${rest%%/*}"             # no userinfo in the probe or the message
+  [ "$scheme" = "http" ] || return 0 # the decoy is plain HTTP; the real cluster and its shim are https
+  banner="$("$@" curl -sS -m 5 "http://${hostport}/" 2>/dev/null || true)"
+  if printf '%s' "$banner" | grep -Eq '"cluster_name" *: *"nexusai-logging-prod"|"number" *: *"7\.17\.9"'; then
+    echo "refusing ${hostport}: it answers as Elasticsearch 7.17.9, cluster 'nexusai-logging-prod', which is the multipot decoy (#4012), not the real cluster. The real cluster is only reached on the apiary-es overlay, https://elasticsearch:9200, with credentials (docs/elasticsearch-security.md)." >&2
+    exit 2
+  fi
+}
+# --- end es decoy guard ---
+
+# Every request, the guard's too, leaves from the same network.
+curl_run=(docker run --rm --network honeynet ghcr.io/xore-inc/base-curl:8.24.0@sha256:24c6ddbfa9414ca12f3d959d98cb1b079783eb3f77871980768342d6b00f564e)
+es_refuse_decoy "$es_host" "${curl_run[@]}"
+
 fetch_hits() { # $1: ES query body -- read-only _search, nothing written
-  docker run --rm --network honeynet ghcr.io/xore-inc/base-curl:8.24.0@sha256:24c6ddbfa9414ca12f3d959d98cb1b079783eb3f77871980768342d6b00f564e -s \
+  "${curl_run[@]}" curl -s \
     -H 'Content-Type: application/json' \
     "$es_host/honeypot-v2-*/_search" -d "$1" |
     jq '.hits.hits'

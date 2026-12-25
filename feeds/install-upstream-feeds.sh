@@ -18,20 +18,38 @@ ts=$(date -u +%Y%m%dT%H%M%SZ)
 start=1
 [ "${1:-}" = "--no-start" ] && start=0
 
+# The host's file check takes a planned write as planned when it was announced
+# first (APIARY ops/host-baseline, #5178). No check on the host: nothing to do.
+guard=/usr/local/libexec/apiary-host-guard
+announce() { # announce <path> --from F --mode M | --dir --mode M | --link T | --backup-of F
+  [ ! -x "$guard" ] || sudo -n "$guard" announce "$@" ||
+    echo "note: not announced to the file check: $1" >&2
+}
+
 backup_install() { # backup_install <mode> <src> <dst>
   if [ -e "$3" ] && ! cmp -s "$2" "$3"; then
+    announce "$3.bak-feeds-$ts" --backup-of "$3"
     sudo -n cp -p "$3" "$3.bak-feeds-$ts"
   fi
+  announce "$3" --from "$2" --mode "$1"
   sudo -n install -m "$1" -o root -g root "$2" "$3"
 }
 
-sudo -n install -d -m 0755 -o root -g root "$bin" /var/lib/apiary/knowledge /var/lib/apiary/rules
+install_dir() { # install_dir <dir>...
+  local d
+  for d in "$@"; do
+    [ -d "$d" ] || announce "$d" --dir --mode 0755
+    sudo -n install -d -m 0755 -o root -g root "$d"
+  done
+}
+
+install_dir "$bin" /var/lib/apiary/knowledge /var/lib/apiary/rules
 for f in upstream-knowledge-sync.py upstream-rule-feeds.py upstream-reputation-feeds.py sigma_feeds.py; do
   backup_install 0644 "$here/$f" "$bin/$f"
 done
 backup_install 0755 "$here/apiary-feeds-run.sh" "$bin/apiary-feeds-run.sh"
 # Our own Sigma rules, next to sigma_feeds.py which reads them.
-sudo -n install -d -m 0755 -o root -g root "$bin/sigma-rules"
+install_dir "$bin/sigma-rules"
 for f in "$here"/sigma-rules/*.yml; do
   backup_install 0644 "$f" "$bin/sigma-rules/$(basename "$f")"
 done
@@ -70,6 +88,10 @@ for u in apiary-feeds-daily apiary-feeds-weekly apiary-sigma-run apiary-reputati
   backup_install 0644 "$here/$u.timer" "$units/$u.timer"
 done
 sudo -n systemctl daemon-reload
+for u in apiary-feeds-daily apiary-feeds-weekly apiary-sigma-run apiary-reputation-lookup; do
+  [ -L "$units/timers.target.wants/$u.timer" ] ||
+    announce "$units/timers.target.wants/$u.timer" --link "$units/$u.timer"
+done
 sudo -n systemctl enable apiary-feeds-daily.timer apiary-feeds-weekly.timer apiary-sigma-run.timer apiary-reputation-lookup.timer
 if [ "$start" = 1 ]; then
   sudo -n systemctl start apiary-feeds-daily.timer apiary-feeds-weekly.timer apiary-sigma-run.timer apiary-reputation-lookup.timer

@@ -10,10 +10,6 @@ homeserver	/etc/systemd/system/apiary-sigma-run.service	feeds/apiary-sigma-run.s
 homeserver	/etc/systemd/system/apiary-sigma-run.timer	feeds/apiary-sigma-run.timer
 homeserver	/etc/systemd/system/honeypot-ghidra-worker.path	ghidra/worker/honeypot-ghidra-worker.path
 homeserver	/etc/systemd/system/honeypot-ghidra-worker.service	ghidra/worker/honeypot-ghidra-worker.service
-homeserver	/etc/systemd/system/honeypot-github-collect.service	github/honeypot-github-collect.service
-homeserver	/etc/systemd/system/honeypot-github-collect.timer	github/honeypot-github-collect.timer
-homeserver	/etc/systemd/system/honeypot-github-publish.path	github/honeypot-github-publish.path
-homeserver	/etc/systemd/system/honeypot-github-publish.service	github/honeypot-github-publish.service
 homeserver	/etc/systemd/system/honeypot-gpu-queue-drain.service	ghidra/worker/honeypot-gpu-queue-drain.service
 homeserver	/etc/systemd/system/honeypot-gpu-queue-drain.timer	ghidra/worker/honeypot-gpu-queue-drain.timer
 homeserver	/etc/systemd/system/honeypot-llm-injection-suite.path	ghidra/models/honeypot-llm-injection-suite.path
@@ -43,12 +39,3 @@ homeserver	/usr/local/libexec/apiary-feeds/sigma_feeds.py	feeds/sigma_feeds.py
 homeserver	/usr/local/libexec/apiary-feeds/upstream-knowledge-sync.py	feeds/upstream-knowledge-sync.py
 homeserver	/usr/local/libexec/apiary-feeds/upstream-reputation-feeds.py	feeds/upstream-reputation-feeds.py
 homeserver	/usr/local/libexec/apiary-feeds/upstream-rule-feeds.py	feeds/upstream-rule-feeds.py
-homeserver	/usr/local/libexec/honeypot-github/build-sample-archive.py	github/build-sample-archive.py
-homeserver	/usr/local/libexec/honeypot-github/check-denylist.sh	github/check-denylist.sh
-homeserver	/usr/local/libexec/honeypot-github/collect-artifacts.py	github/collect-artifacts.py
-homeserver	/usr/local/libexec/honeypot-github/gh_analysis_lib.py	github/gh_analysis_lib.py
-homeserver	/usr/local/libexec/honeypot-github/gh_rules.py	github/gh_rules.py
-homeserver	/usr/local/libexec/honeypot-github/process-github-requests.sh	github/process-github-requests.sh
-homeserver	/usr/local/libexec/honeypot-github/publish-archive.py	github/publish-archive.py
-homeserver	/usr/local/libexec/honeypot-github/publish-sample.sh	github/publish-sample.sh
-homeserver	/usr/local/libexec/honeypot-github/resolve-sample.sh	github/resolve-sample.sh
