@@ -4,6 +4,7 @@ against, and the versioned layout every fetch writes."""
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import io
 import json
@@ -429,6 +430,44 @@ def test_meta_doc_has_the_freshness_fields():
     )
     assert doc["status"] == "ok" and doc["stale_after_hours"] == 36 and doc["loaded_rows"] == 300000
     assert doc["synced_at"] == "2026-12-04T13:00:01Z" and doc["schedule"] == "daily"
+
+
+class _CutOff:
+    """An opener whose first `cuts` response bodies break off midway."""
+
+    def __init__(self, cuts):
+        self.cuts, self.calls = cuts, 0
+
+    def open(self, req, data=None, timeout=None):
+        self.calls += 1
+        cut = self.calls <= self.cuts
+
+        class Body(io.BytesIO):
+            status, headers = 200, {}
+
+            def read(self, *a):
+                if cut:
+                    raise http.client.IncompleteRead(b"half", 4)
+                return super().read(*a)
+
+        return Body(b"data")
+
+
+def test_a_body_cut_off_midway_is_retried_and_ends_as_an_oserror(monkeypatch):
+    """#74: the urlhaus export broke off after 24 of 62 MB; IncompleteRead is not
+    an OSError, so the run had neither a second attempt nor a status record."""
+    pauses: list[float] = []
+    monkeypatch.setattr(uks, "_sleep", pauses.append)
+    monkeypatch.setattr(uks, "_OPENER", _CutOff(1))
+    assert uks.http_get_retry("https://urlhaus-api.abuse.ch/x") == b"data"
+    assert pauses == [uks.FEED_RETRY_PAUSE_S]
+
+    monkeypatch.setattr(uks, "_OPENER", _CutOff(uks.FEED_ATTEMPTS))
+    try:
+        uks.fetch_abusech("/nonexistent", "urlhaus", "k" * 20)
+        raise AssertionError("expected OSError")
+    except OSError as e:
+        assert str(e) == "urlhaus: ConnectionError"
 
 
 def test_an_abusech_export_retries_a_502_or_a_stall_but_not_a_403(monkeypatch):
