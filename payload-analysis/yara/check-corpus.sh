@@ -1,25 +1,20 @@
 #!/usr/bin/env bash
-# Verify that the vendored upstream YARA corpus is still the tree recorded in
+# Verify that the vendored YARA corpus is still the tree recorded in
 # payload-analysis/yara/rules/upstream.lock, and that index.yar names files that exist.
 #
 # Offline and always runs. It answers two questions that matter for a scanner
 # nobody watches:
 #
-#   * Was a rule file edited in place? Vendored rules are upstream's, not ours;
-#     a local edit here is silently lost on the next sync.
+#   * Was a rule file edited in place? The vendored copy is frozen: a change to
+#     it has to show in MANIFEST and upstream.lock too.
 #   * Does index.yar still name every vendored file, and only files that exist?
 #     A stale include is a hard yara(1) error, and yara(1) refuses to start at
 #     all rather than skipping the missing file — so a broken index disables
 #     scanning completely rather than partially.
 #
-# Skips cleanly when nothing has been vendored yet: the sync is optional, and
-# the local rules work on their own.
+# Skips cleanly when nothing is vendored: the local rules work on their own.
 #
 # Usage: payload-analysis/yara/check-corpus.sh [rules-dir]
-# rules-dir defaults to the real #1502 location; test_sync_yara.sh passes its
-# own throwaway fixture path explicitly instead, since scripts/ (repo-shared)
-# and payload-analysis/yara/ (moved under arcane/home/honeypot-payload-analysis/) no
-# longer sit at the same relative depth for dirname-arithmetic to bridge.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -29,15 +24,15 @@ lock="$rules/upstream.lock"
 index="$rules/index.yar"
 
 if [ ! -e "$lock" ] && [ ! -d "$dest" ]; then
-  echo "no upstream corpus vendored - skipping (payload-analysis/yara/sync-yara.sh adds one)"
+  echo "no upstream corpus vendored - skipping"
   exit 0
 fi
 
 [ -f "$lock" ] || {
-  echo "$dest exists but $lock does not - run payload-analysis/yara/sync-yara.sh" >&2; exit 1
+  echo "$dest exists but $lock does not" >&2; exit 1
 }
 [ -d "$dest" ] || {
-  echo "$lock exists but $dest does not - run payload-analysis/yara/sync-yara.sh" >&2; exit 1
+  echo "$lock exists but $dest does not" >&2; exit 1
 }
 [ -f "$dest/MANIFEST" ] || {
   echo "missing $dest/MANIFEST" >&2; exit 1
@@ -66,9 +61,9 @@ fi
 # script runs on the Alpine image the scanner is built from as well as in CI.
 # Output is captured rather than suppressed so the failing file is named.
 if ! verified="$(cd "$rules" && sha256sum -c "$dest/MANIFEST" 2>&1)"; then
-  echo "a vendored rule file has been modified since the last sync" >&2
+  echo "a vendored rule file differs from MANIFEST" >&2
   printf '%s\n' "$verified" | grep -v ': OK$' >&2 || true
-  echo "Vendored rules belong to upstream. Change them there, then re-sync." >&2
+  echo "Update MANIFEST and manifest_sha256 in upstream.lock in the same change." >&2
   exit 1
 fi
 
@@ -83,7 +78,7 @@ if [ "$listed" != "$present" ]; then
 fi
 
 [ -f "$index" ] || {
-  echo "missing $index - run payload-analysis/yara/sync-yara.sh" >&2; exit 1
+  echo "missing $index" >&2; exit 1
 }
 while read -r included; do
   [ -f "$rules/$included" ] || {
