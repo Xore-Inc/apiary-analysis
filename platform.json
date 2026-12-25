@@ -47,7 +47,7 @@
    ]
   },
   {
-   "digest": "sha256:27536c68585f3b07b9062b971221dfadd2d264509d38c094d8a29d64309f0251",
+   "digest": "sha256:054bc9de0bc585927a29df22c6af5d4bf028bb7beb3f9d50602a6810fb98b116",
    "name": "ghcr.io/xore-inc/honeypot-ml-worker",
    "stacks": [
     "ml-worker"
@@ -69,7 +69,7 @@
    ]
   },
   {
-   "digest": "sha256:bac48acc695b69a3256c289db102f590abfcf7059d95983617f9fd1e5664bf71",
+   "digest": "sha256:5270949b92d34ad984881ff398b16f56ffe9fcebd33532e33e1edb1206b92731",
    "name": "ghcr.io/xore-inc/honeypot-yara-scanner",
    "stacks": [
     "payload-analysis"
