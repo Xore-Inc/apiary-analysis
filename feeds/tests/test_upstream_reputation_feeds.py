@@ -4,7 +4,9 @@ domains; cache, budget, backoff, rejected keys) and key handling."""
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -773,6 +775,34 @@ def test_a_feed_download_retries_a_stall_or_a_5xx_but_not_a_4xx():
         assert len(calls) == urf.FEED_ATTEMPTS
     finally:
         urf.http, urf._sleep = old_http, old_sleep
+
+
+def test_a_feed_body_cut_off_midway_is_retried(monkeypatch):
+    """#74: IncompleteRead is not an OSError and escaped the retry."""
+
+    class Body(io.BytesIO):
+        status, headers = 200, {}
+
+        def __init__(self, cut):
+            super().__init__(b"ok")
+            self.cut = cut
+
+        def read(self, *a):
+            if self.cut:
+                raise http.client.IncompleteRead(b"o", 1)
+            return super().read(*a)
+
+    bodies = iter([Body(True), Body(False)])
+
+    class Opener:
+        def open(self, req, data=None, timeout=None):
+            return next(bodies)
+
+    pauses: list[float] = []
+    monkeypatch.setattr(urf, "_sleep", pauses.append)
+    monkeypatch.setattr(urf.K, "_OPENER", Opener())
+    assert urf.http_feed("https://www.spamhaus.org/drop/drop_v4.json").body == b"ok"
+    assert pauses == [urf.FEED_RETRY_PAUSE_S]
 
 
 def _ips(start, count, priority):
