@@ -62,6 +62,7 @@ import base64
 import datetime as dt
 import gzip
 import hashlib
+import http.client
 import io
 import ipaddress
 import json
@@ -229,8 +230,12 @@ def http_get(url: str, timeout: int = 600, headers: dict | None = None) -> bytes
     req = urllib.request.Request(
         checked_url(url), headers={"User-Agent": USER_AGENT, **(headers or {})}
     )
-    with _OPENER.open(req, timeout=timeout) as resp:
-        return resp.read()
+    try:
+        with _OPENER.open(req, timeout=timeout) as resp:
+            return resp.read()
+    except http.client.IncompleteRead as e:
+        # Not an OSError: a cut-off body would skip the retry and the status record (#74).
+        raise ConnectionError(f"body cut off after {len(e.partial)} bytes") from None
 
 
 # One stalled connection or one 5xx from a CDN edge used to cost a daily feed
