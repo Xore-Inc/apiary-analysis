@@ -40,7 +40,7 @@
    ]
   },
   {
-   "digest": "sha256:dd8b5c8e70f4736cb1084de7b4c38db5b2c9346de2cbc051feef822a415c7b86",
+   "digest": "sha256:ca73965f561407b0913f3479322ae5c241e689a558deec58c7b445670413b860",
    "name": "ghcr.io/xore-inc/honeypot-llm-worker",
    "stacks": [
     "llm-worker"
@@ -69,7 +69,7 @@
    ]
   },
   {
-   "digest": "sha256:5270949b92d34ad984881ff398b16f56ffe9fcebd33532e33e1edb1206b92731",
+   "digest": "sha256:994357d797880d55941aa09537171c8381c491857f124d15ffe85efd4f160450",
    "name": "ghcr.io/xore-inc/honeypot-yara-scanner",
    "stacks": [
     "payload-analysis"
