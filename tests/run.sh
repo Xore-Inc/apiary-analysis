@@ -5,7 +5,7 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit
 
-(($#)) || set -- auth-events-worker es-consume feeds ghidra github gpu-queue llm-bench llm-worker \
+(($#)) || set -- auth-events-worker es-consume feeds ghidra gpu-queue llm-bench llm-worker \
   payload-analysis tests vault-worker
 failed=()
 untracked() { git ls-files --others --exclude-standard; }

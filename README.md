@@ -16,7 +16,6 @@ with its history; `APIARY-123` in a commit message means issue or pull request
 | `llm-bench/`, `rex86-eval/` | model benchmarks | `llm-bench` |
 | `gpu-queue/`, `es-consume/` | the shared GPU queue and Elasticsearch reader; the copies beside the workers are checked against these | |
 | `feeds/`, `sigma-image/` | upstream YARA, Sigma, knowledge and reputation feeds | |
-| `github/` | publishing a sample for analysis, off by default | |
 | `stacks/` | the Swarm stacks; `stacks/llm` is the Ollama that all of them share | |
 | `contract/` | run requests, states and result formats that the backend relies on | |
 | `pinned/` | pinned copies of files another repository owns | |
@@ -67,9 +66,8 @@ allowance the key has (read from the provider once a day, 10 until it answers).
 An image is built on `main` and pinned by digest in `stacks/<name>/stack.yml`
 (the workflows are those of [apiary-build](https://github.com/Xore-Inc/apiary-build)).
 Arcane deploys a stack from there; `stackctl` in APIARY drives it. The programs
-that run on the host itself are installed by `ghidra/install-analysis-host.sh`,
-`github/install-github-publisher.sh` and `feeds/install-upstream-feeds.sh` from
-a checkout of this repository.
+that run on the host itself are installed by `ghidra/install-analysis-host.sh`
+and `feeds/install-upstream-feeds.sh` from a checkout of this repository.
 
 ## Documentation
 

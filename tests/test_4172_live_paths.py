@@ -13,7 +13,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "ghidra/worker/ghidra-worker.py"
-PUBLISHER = ROOT / "github/process-github-requests.sh"
 
 needs_a_user = pytest.mark.skipif(
     os.geteuid() == 0, reason="without the refusal this would run as root"
@@ -36,19 +35,6 @@ def test_the_ghidra_worker_refuses_its_default_paths():
     result = run([sys.executable, str(WORKER)])
     assert result.returncode == 1, result.stderr
     assert "refusing live paths under CI=true (#4172)" in result.stderr
-
-
-@needs_a_user
-def test_the_publisher_refuses_its_default_settings_file():
-    result = run(["bash", str(PUBLISHER)])
-    assert result.returncode == 78, result.stderr
-    assert "(#4172): /etc/honeypot-github.env" in result.stderr
-
-
-def test_the_publisher_refuses_a_live_spool(tmp_path):
-    result = run(["bash", str(PUBLISHER)], GITHUB_ANALYSIS_ENV_FILE=str(tmp_path / "none.env"))
-    assert result.returncode == 78, result.stderr
-    assert "(#4172): /var/lib/honeypot-github" in result.stderr
 
 
 @pytest.mark.parametrize("copy", ["gpu-queue", "ghidra/worker", "llm-worker"])
