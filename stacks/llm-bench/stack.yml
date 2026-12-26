@@ -19,7 +19,7 @@
 # no-new-privileges (#3760).
 services:
   bench-ollama:
-    image: ghcr.io/xore-inc/base-ollama:0.40.24@sha256:27f6633f95b087846d642e5bf717a65ad51d26b0c91ce4afa2f49c7498193ecd
+    image: ghcr.io/xore-inc/base-ollama:0.40.26@sha256:71bb1171ee1a00631607751afc69e2daf94a70a250e06638246f62029e17bcde
     labels:
       apiary.swarm.migration: llm-bench
     environment:

@@ -24,13 +24,27 @@ benchmark, both on Ollama 0.34.4. Ollama 0.40 migrates the store on start (it
 writes `models/manifests-v2`), so sharing the volume would rewrite the
 benchmark's models under it.
 
-`llm_ollama_models` is created once on the homeserver and seeded with
-reflink (copy-on-write) copies of the models the consumers use:
-`qwen3:14b` (backend, Ghidra triage, Rev-Deck), `nomic-embed-text:latest`
-(backend embeddings) and `qwen2.5:7b-instruct-q4_K_M` (Galah). The source is
-only read. To add a model, pull it through the running service
-(`docker exec <task> ollama pull <model>`) on an overlay with egress, or
-seed it the same way.
+`llm_ollama_models` was created once on the homeserver and seeded with
+reflink (copy-on-write) copies of the models the consumers used then. The
+source is only read.
+
+It holds `nomic-embed-text:latest` (backend embeddings),
+`qwen2.5:7b-instruct-q4_K_M` (Galah), `qwen3:14b` (rollback) and the
+`apiary/*` models that `ghidra/models/approved-models.json` and
+[`docs/llm-benchmark.md`](../../docs/llm-benchmark.md) name.
+
+### Adding a model
+
+The stack's network has no route out, so the service cannot pull, and it is
+not given one. Put the files in from outside:
+
+1. Verify the GGUF against the publisher's SHA-256.
+2. Copy it and its Modelfile into the running task (`docker cp`), run
+   `docker exec <task> ollama create <tag> -f <Modelfile>`, and remove the
+   copies. A store that already holds the model can be reflink copied
+   instead.
+3. Note the digest from `ollama list`. A consumer uses the model only after
+   `approved-models.json` names it and the qualification passed.
 
 ## Consumers
 

@@ -18,10 +18,10 @@
       "OLLAMA_MAX_LOADED_MODELS": "1",
       "OLLAMA_NUM_PARALLEL": "1"
     },
-    "ollama_image": "ghcr.io/xore-inc/base-ollama:0.40.24@sha256:27f6633f95b087846d642e5bf717a65ad51d26b0c91ce4afa2f49c7498193ecd",
-    "ollama_image_id": "sha256:27f6633f95b087846d642e5bf717a65ad51d26b0c91ce4afa2f49c7498193ecd",
-    "ollama_repo_digest": "ghcr.io/xore-inc/base-ollama@sha256:27f6633f95b087846d642e5bf717a65ad51d26b0c91ce4afa2f49c7498193ecd",
-    "ollama_version": "0.40.24"
+    "ollama_image": "ghcr.io/xore-inc/base-ollama:0.40.26@sha256:71bb1171ee1a00631607751afc69e2daf94a70a250e06638246f62029e17bcde",
+    "ollama_image_id": "sha256:71bb1171ee1a00631607751afc69e2daf94a70a250e06638246f62029e17bcde",
+    "ollama_repo_digest": "ghcr.io/xore-inc/base-ollama@sha256:71bb1171ee1a00631607751afc69e2daf94a70a250e06638246f62029e17bcde",
+    "ollama_version": "0.40.26"
   },
   "slots": {
     "ghidra": {

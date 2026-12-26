@@ -7,7 +7,7 @@ only while a benchmark runs.
 
 | Service | Image (GHCR, by digest) | Network | Host port |
 |---|---|---|---|
-| `bench-ollama` | `base-ollama:0.40.24`, same image and knobs as the `llm` stack | `isolated` (internal overlay, no route out) | none |
+| `bench-ollama` | `base-ollama:0.40.26`, same image and knobs as the `llm` stack | `isolated` (internal overlay, no route out) | none |
 | `relay` | `honeypot-socat` | `front` + `isolated` | 127.0.0.1:11436 → `bench-ollama:11434` |
 
 - `bench-ollama` keeps the Compose host directories: the benchmark model store
