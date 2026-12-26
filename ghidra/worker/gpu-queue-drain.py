@@ -105,6 +105,7 @@ STALE_BOUNDS = {
     # #4146: the run report's summary is one model call; its Sigma rules are at
     # most two, each followed by the linter (seconds, in the apiary-sigma image).
     report_llm.SUMMARY_JOB_TYPE: report_llm.SUMMARY_TIMEOUT + 600,
+    report_llm.REQUEST_JOB_TYPE: report_llm.SIGMA_TIMEOUT + 600,
     report_llm.SIGMA_JOB_TYPE: 2 * (report_llm.SIGMA_TIMEOUT + report_llm.LINT_TIMEOUT) + 600,
 }
 
@@ -626,9 +627,10 @@ def main() -> int:
                 job_type, worker.TRIAGE_RUNTIME_BASE, job.get("model"), payload, ref
             )
             gpu_queue.update_status(ES_HOST, job_id, "completed", result=result)
+            text = result.get("summary") or result.get("explanation")
             detail = (
-                f"{len(result['summary'])} characters, {result.get('seconds')} s"
-                if job_type == report_llm.SUMMARY_JOB_TYPE
+                f"{len(text)} characters, {result.get('seconds')} s"
+                if text
                 else f"{result['rules_offered']} rule(s) passed the linter, {len(result['rejected'])} rejected"
             )
             print(f"[gpu-queue-drain] {job_id} ({ref}): {job_type} completed ({detail})")
