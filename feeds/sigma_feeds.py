@@ -25,6 +25,8 @@ Targets (index pattern, extra filter, Sigma field -> our field):
                                                (cowrie: CommandLine only)
   smtp        honeypot-v2-*  mail decoy        apiary/smtp (our own rules in
                                                sigma-rules/: Smtp* fields)
+  ipp         honeypot-v2-*  printer decoy     apiary/ipp (our own rules in
+                                               sigma-rules/: Ipp* fields)
 """
 
 from __future__ import annotations
@@ -150,6 +152,8 @@ SMTP = {
     "SmtpAfterMessage": "honeypot.after_message",
 }
 
+IPP = {"IppOperation": "honeypot.operation", "IppEvent": "honeypot.event"}
+
 DETECTIONS_INDEX = "apiary-detections-v1"
 MAX_HITS_PER_RULE = 500
 
@@ -193,6 +197,15 @@ def targets_for(logsource: dict) -> list[dict]:
                 "index": "honeypot-v2-*",
                 "filter": {"term": {"event.sensor": "mailoney"}},
                 "fields": SMTP,
+            }
+        )
+    elif product == "apiary" and service == "ipp":
+        out.append(
+            {
+                "name": "ipp",
+                "index": "honeypot-v2-*",
+                "filter": {"term": {"event.sensor": "ipp-printer"}},
+                "fields": IPP,
             }
         )
     elif product == "apiary" and service == "mqtt":

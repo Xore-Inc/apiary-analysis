@@ -1,0 +1,26 @@
+title: Printer decoy asked to fetch an address
+id: 9b3d2a57-1c64-4d0b-8f7e-52a6c0d9e1b3
+status: experimental
+description: >
+  A Print-URI or Send-URI request names a document for the printer to fetch.
+  It is a way to make a device reach another host; the decoy fetches nothing,
+  and the event carries the address asked for.
+references:
+  - https://github.com/Xore-Inc/APIARY/issues/4469
+author: APIARY
+date: 2026-12-26
+tags:
+  - attack.discovery
+  - attack.t1046
+logsource:
+  product: apiary
+  service: ipp
+detection:
+  selection:
+    IppOperation:
+      - 'Print-URI'
+      - 'Send-URI'
+  condition: selection
+falsepositives:
+  - A conformance test of an IPP client
+level: medium
