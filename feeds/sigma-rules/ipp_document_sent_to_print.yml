@@ -1,0 +1,24 @@
+title: Document sent to the printer decoy
+id: 6f0f6c2e-7b0a-4c59-a0c4-3f1d9b8e2a41
+status: experimental
+description: >
+  Somebody sent a print job over IPP. Nobody has a reason to print on this
+  printer; the event carries the size and SHA-256 of what was sent.
+references:
+  - https://github.com/Xore-Inc/APIARY/issues/4469
+author: APIARY
+date: 2026-12-26
+tags:
+  - attack.impact
+logsource:
+  product: apiary
+  service: ipp
+detection:
+  selection:
+    IppOperation:
+      - 'Print-Job'
+      - 'Send-Document'
+  condition: selection
+falsepositives:
+  - A network scanner that prints a test page
+level: low
