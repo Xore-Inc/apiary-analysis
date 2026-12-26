@@ -538,9 +538,8 @@ def command_check(args: argparse.Namespace) -> int:
             if args.snapshot
             else collect_snapshot(
                 args.base_url,
-                service_container(args.service)
-                if getattr(args, "service", None)
-                else args.container,
+                getattr(args, "container", None)
+                or service_container(getattr(args, "service", None) or "llm_ollama"),
                 expected_gpu_uuid,
             )
         )
@@ -625,8 +624,8 @@ def build_parser() -> argparse.ArgumentParser:
     check = subparsers.add_parser("check-runtime")
     check.add_argument("--manifest", type=Path, required=True)
     check.add_argument("--base-url", default="http://127.0.0.1:11434")
-    check.add_argument("--container", default="ghidra-ollama-1")
-    check.add_argument("--service", help="inspect this swarm service's container instead")
+    check.add_argument("--service", default="llm_ollama", help="swarm service to inspect")
+    check.add_argument("--container", help="inspect this container instead of the service")
     check.add_argument(
         "--expected-gpu-uuid",
         help="verify this GPU UUID instead of the manifest's approved_host.gpu_uuid pin",
