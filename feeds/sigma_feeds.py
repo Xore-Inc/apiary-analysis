@@ -152,7 +152,12 @@ SMTP = {
     "SmtpAfterMessage": "honeypot.after_message",
 }
 
-IPP = {"IppOperation": "honeypot.operation", "IppEvent": "honeypot.event"}
+IPP = {
+    "IppOperation": "honeypot.operation",
+    "IppEvent": "honeypot.event",
+    # The prints the decoy counted in a summary and did not write one by one.
+    "IppCountedPrint": "honeypot.suppressed_print_operations",
+}
 
 DETECTIONS_INDEX = "apiary-detections-v1"
 MAX_HITS_PER_RULE = 500

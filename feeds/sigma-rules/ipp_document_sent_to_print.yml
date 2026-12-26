@@ -18,7 +18,12 @@ detection:
     IppOperation:
       - 'Print-Job'
       - 'Send-Document'
-  condition: selection
+  # A sender's further prints of an hour are only named in its summary.
+  counted:
+    IppCountedPrint:
+      - 'Print-Job'
+      - 'Send-Document'
+  condition: selection or counted
 falsepositives:
   - A network scanner that prints a test page
 level: low
