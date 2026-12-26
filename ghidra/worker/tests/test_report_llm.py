@@ -391,21 +391,17 @@ def test_lint_runs_offline_in_the_sigma_image():
         )
 
 
-def test_drainer_runs_a_report_job():
+def drained(job_type: str, local: bool):
+    """One pass of the drainer over one queued job: (exit, ran, writes)."""
     spec = importlib.util.spec_from_file_location(
         "gpu_queue_drain", HERE.parent / "gpu-queue-drain.py"
     )
     drain = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(drain)
-    check(
-        drain.report_llm.SUMMARY_JOB_TYPE in drain.STALE_BOUNDS
-        and drain.report_llm.SIGMA_JOB_TYPE in drain.STALE_BOUNDS,
-        "both job types have a staleness bound, so the drainer knows them",
-    )
     job = {
         "_id": "j1",
         "job_id": "j1",
-        "job_type": "sandbox-report-sigma",
+        "job_type": job_type,
         "ref": "windows-1-abc",
         "model": "apiary/agentic-27b-v2:iq4_xs",
         "estimated_vram_mib": 15800,
@@ -445,17 +441,27 @@ def test_drainer_runs_a_report_job():
         TRIAGE_API_BASE = "http://127.0.0.1:11434/v1"
         TRIAGE_RUNTIME_BASE = "http://127.0.0.1:11434"
         TriageAborted = type("TriageAborted", (Exception,), {})
-        endpoint_is_local = staticmethod(lambda base: True)
+        endpoint_is_local = staticmethod(lambda base: local)
 
     drain._load_ghidra_worker = lambda: Worker
     ran = {}
 
     def fake_run(job_type, base, model, payload, ref):
         ran.update(job_type=job_type, base=base, model=model, ref=ref)
+        if job_type == drain.report_llm.REQUEST_JOB_TYPE:
+            return {"explanation": "It posts a login.", "seconds": 1.0}
         return {"rules_offered": 1, "rejected": [], "rules": [GOOD]}
 
     drain.report_llm.run = fake_run
-    rc = drain.main()
+    return drain, drain.main(), ran, writes
+
+
+def test_drainer_runs_a_report_job():
+    drain, rc, ran, writes = drained("sandbox-report-sigma", local=True)
+    check(
+        all(kind in drain.STALE_BOUNDS for kind in drain.report_llm.JOB_TYPES),
+        "every job type has a staleness bound, so the drainer knows them",
+    )
     check(
         rc == 0
         and ran
@@ -473,14 +479,27 @@ def test_drainer_runs_a_report_job():
     )
 
 
+def test_drainer_explains_a_request_only_on_a_local_endpoint():
+    kind = report_llm.REQUEST_JOB_TYPE
+    _, rc, ran, writes = drained(kind, local=True)
+    assert rc == 0 and ran["base"] == "http://127.0.0.1:11434"
+    assert writes["completed"][1]["explanation"] == "It posts a login."
+
+    _, rc, ran, writes = drained(kind, local=False)
+    assert rc == 1 and not ran and "running" not in writes
+    assert "local" in writes["failed"][0]
+
+
 if __name__ == "__main__":
     test_fit_evidence()
     test_prompt_names_the_route_and_image()
     test_summary()
+    test_one_request_is_explained_as_data_between_markers()
     test_sigma_offers_only_what_passed()
     test_sigma_retries_with_the_findings()
     test_lint_runs_offline_in_the_sigma_image()
     test_drainer_runs_a_report_job()
+    test_drainer_explains_a_request_only_on_a_local_endpoint()
     if fails:
         print(f"{len(fails)} check(s) failed")
         sys.exit(1)
