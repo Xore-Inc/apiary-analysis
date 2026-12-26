@@ -391,7 +391,7 @@ def test_lint_runs_offline_in_the_sigma_image():
         )
 
 
-def drained(job_type: str, local: bool):
+def drained(job_type: str, local: bool, runtime: str = "http://127.0.0.1:11434"):
     """One pass of the drainer over one queued job: (exit, ran, writes)."""
     spec = importlib.util.spec_from_file_location(
         "gpu_queue_drain", HERE.parent / "gpu-queue-drain.py"
@@ -439,9 +439,9 @@ def drained(job_type: str, local: bool):
 
     class Worker:
         TRIAGE_API_BASE = "http://127.0.0.1:11434/v1"
-        TRIAGE_RUNTIME_BASE = "http://127.0.0.1:11434"
+        TRIAGE_RUNTIME_BASE = runtime
         TriageAborted = type("TriageAborted", (Exception,), {})
-        endpoint_is_local = staticmethod(lambda base: local)
+        endpoint_is_local = staticmethod(lambda base: local and "127.0.0.1" in base)
 
     drain._load_ghidra_worker = lambda: Worker
     ran = {}
@@ -490,6 +490,14 @@ def test_drainer_explains_a_request_only_on_a_local_endpoint():
     assert "local" in writes["failed"][0]
 
 
+def test_drainer_checks_the_endpoint_the_evidence_is_sent_to():
+    # A local API base says nothing about a runtime base set somewhere else.
+    for kind in (*report_llm.JOB_TYPES, "vault-rag", "rules-yara"):
+        _, rc, ran, writes = drained(kind, local=True, runtime="http://models.example.com:11434")
+        assert rc == 1 and not ran and "running" not in writes, kind
+        assert "runtime endpoint" in writes["failed"][0]
+
+
 if __name__ == "__main__":
     test_fit_evidence()
     test_prompt_names_the_route_and_image()
@@ -500,6 +508,7 @@ if __name__ == "__main__":
     test_lint_runs_offline_in_the_sigma_image()
     test_drainer_runs_a_report_job()
     test_drainer_explains_a_request_only_on_a_local_endpoint()
+    test_drainer_checks_the_endpoint_the_evidence_is_sent_to()
     if fails:
         print(f"{len(fails)} check(s) failed")
         sys.exit(1)
