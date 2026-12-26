@@ -52,6 +52,11 @@ jobs:
           uv venv -q -p 3.15 "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >>"$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >>"$GITHUB_ENV"
+          # APIARY-4172: a Python process that touches a live path of a host that runs the
+          # stack fails the job. The guard is APIARY's own, at a pinned commit.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/live_path_guard.py" \
+            https://raw.githubusercontent.com/Xore-Inc/APIARY/c454d2d2c5bf95ab451a8c4f05e969747bec3f74/scripts/live_path_guard.py
+          "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/live_path_guard.py" install
       - name: Install what the tests import
         run: |
           uv pip install pytest pyyaml jsonschema==4.26.0 ty==1.5.0 \
@@ -81,6 +86,9 @@ jobs:
             apk add --no-cache bash yara >/dev/null
             payload-analysis/yara/check-corpus.sh
             yara -w payload-analysis/yara/rules/index.yar /dev/null'
+      - name: No test touched a live path (APIARY-4172)
+        if: ${{ !cancelled() }}
+        run: python "$RUNNER_TEMP/live_path_guard.py" check
 
   ml-worker:
     name: ml-worker tests
@@ -97,6 +105,9 @@ jobs:
           uv pip install --require-hashes --index-strategy unsafe-best-match -r ml-worker/requirements.lock
           uv pip install pytest
           python -m pytest ml-worker/tests -q
+      - name: No test touched a live path (APIARY-4172)
+        if: ${{ !cancelled() }}
+        run: python "$RUNNER_TEMP/live_path_guard.py" check
 
   images:
     uses: Xore-Inc/apiary-build/.github/workflows/reuse-images.yml@81f0d5e05da0efd92519f5e202cd217ddae2da7c
