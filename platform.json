@@ -4,8 +4,8 @@
  },
  "images": [
   {
-   "digest": "sha256:27f6633f95b087846d642e5bf717a65ad51d26b0c91ce4afa2f49c7498193ecd",
-   "name": "ghcr.io/xore-inc/base-ollama:0.40.24",
+   "digest": "sha256:71bb1171ee1a00631607751afc69e2daf94a70a250e06638246f62029e17bcde",
+   "name": "ghcr.io/xore-inc/base-ollama:0.40.26",
    "stacks": [
     "llm",
     "llm-bench"
