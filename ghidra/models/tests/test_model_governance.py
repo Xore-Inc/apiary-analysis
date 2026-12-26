@@ -492,6 +492,13 @@ class SwarmServiceTests(unittest.TestCase):
             snapshot = governance.collect_snapshot("http://127.0.0.1:11434", "abc123")
         self.assertEqual(snapshot["runtime"]["container_gpu_device_ids"], ["GPU-aaaa"])
 
+    def test_check_runtime_inspects_the_llm_service_unless_told_otherwise(self):
+        parser = governance.build_parser()
+        args = parser.parse_args(["check-runtime", "--manifest", "m.json"])
+        self.assertEqual((args.service, args.container), ("llm_ollama", None))
+        args = parser.parse_args(["check-runtime", "--manifest", "m.json", "--container", "x"])
+        self.assertEqual(args.container, "x")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
