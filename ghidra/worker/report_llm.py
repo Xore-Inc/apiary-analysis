@@ -44,10 +44,16 @@ HERE = Path(__file__).resolve().parent
 
 SUMMARY_JOB_TYPE = "sandbox-report-summary"
 SIGMA_JOB_TYPE = "sandbox-report-sigma"
-JOB_TYPES = (SUMMARY_JOB_TYPE, SIGMA_JOB_TYPE)
+# APIARY#4399: one request of a run, explained in words (request_explain.rs).
+REQUEST_JOB_TYPE = "sandbox-request-explain"
+JOB_TYPES = (SUMMARY_JOB_TYPE, SIGMA_JOB_TYPE, REQUEST_JOB_TYPE)
 
 SUMMARY_PROMPT_VERSION = "report-summary-v1"
 SIGMA_PROMPT_VERSION = "report-sigma-v2"
+REQUEST_PROMPT_VERSION = "request-explain-v1"
+# A short answer about one exchange; the Sigma model and its window.
+REQUEST_NUM_PREDICT = 1024
+REQUEST_EVIDENCE_CHARS = 24000
 
 # docs/llm-benchmark.md section 10: OrcaSAQ-2 27B is the Rev·Deck pick (64k
 # baked into the model, 17,926 MiB peak, queue estimate 18,600), the model the
@@ -308,6 +314,40 @@ def summarize(base: str, model: str, payload: dict, asker=ask_model) -> dict:
 
 
 # --------------------------------------------------------------------------
+# one request
+# --------------------------------------------------------------------------
+
+REQUEST_SYSTEM = (
+    "You are a malware analyst explaining one network request, and the answer to it, that a sample "
+    "made in a sandbox. " + UNTRUSTED + "\n"
+    "In at most 200 words of plain English, without headings: what the request asks for or sends, "
+    "what the answer returns, and what that suggests the sample is doing. State only what the data "
+    "shows, say when it is not enough to tell, and do not invent names, addresses or hashes."
+)
+
+
+def explain_request(base: str, model: str, payload: dict, asker=ask_model) -> dict:
+    text, cut = fit_evidence(payload.get("evidence") or {}, REQUEST_EVIDENCE_CHARS)
+    # The marker cannot be closed from inside the data.
+    text = text.replace("=== END RUN EVIDENCE ===", "= END RUN EVIDENCE =")
+    user = f"=== RUN EVIDENCE ===\n{text}\n=== END RUN EVIDENCE ==="
+    content, meta = asker(
+        base, model, REQUEST_SYSTEM, user, SIGMA_NUM_CTX, REQUEST_NUM_PREDICT, SIGMA_TIMEOUT
+    )
+    explanation = strip_think(content)
+    if not explanation:
+        raise RuntimeError("the model produced no explanation")
+    return {
+        "model": model,
+        "prompt_version": REQUEST_PROMPT_VERSION,
+        "explanation": explanation,
+        "evidence_cut": cut,
+        "cut_by_token_limit": meta.get("done_reason") == "length",
+        **meta,
+    }
+
+
+# --------------------------------------------------------------------------
 # Sigma
 # --------------------------------------------------------------------------
 
@@ -517,6 +557,8 @@ def run(
     """One drained job; raises on any failure (the drainer records it)."""
     if job_type == SUMMARY_JOB_TYPE:
         return summarize(base, model or SUMMARY_MODEL, payload, asker=asker)
+    if job_type == REQUEST_JOB_TYPE:
+        return explain_request(base, model or SIGMA_MODEL, payload, asker=asker)
     if job_type == SIGMA_JOB_TYPE:
         return sigma_rules(base, model or SIGMA_MODEL, payload, ref, asker=asker, linter=linter)
     raise ValueError(f"not a report job type: {job_type!r}")

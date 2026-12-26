@@ -105,6 +105,7 @@ STALE_BOUNDS = {
     # #4146: the run report's summary is one model call; its Sigma rules are at
     # most two, each followed by the linter (seconds, in the apiary-sigma image).
     report_llm.SUMMARY_JOB_TYPE: report_llm.SUMMARY_TIMEOUT + 600,
+    report_llm.REQUEST_JOB_TYPE: report_llm.SIGMA_TIMEOUT + 600,
     report_llm.SIGMA_JOB_TYPE: 2 * (report_llm.SIGMA_TIMEOUT + report_llm.LINT_TIMEOUT) + 600,
 }
 
@@ -550,13 +551,17 @@ def main() -> int:
     # Config may have changed since this job was enqueued (an operator
     # disabling triage entirely, say) -- re-check rather than trusting the
     # decision that was valid at enqueue time. vault-rag talks to the same
-    # Ollama (TRIAGE_RUNTIME_BASE is derived from this base), so #103's
-    # local-only rule is enforced once here for both job types. A revdeck job
+    # Ollama, so #103's local-only rule is enforced once here. A revdeck job
     # sends the sample itself to Rev·Deck, so that endpoint must be local.
     if job_type == "revdeck":
         endpoint, label = worker.REVDECK_API_BASE, "Rev·Deck endpoint"
     else:
         endpoint, label = worker.TRIAGE_API_BASE, "triage endpoint"
+        # Every job but a Ghidra triage posts its evidence to the runtime base,
+        # which GHIDRA_TRIAGE_RUNTIME_BASE can set apart from the API base.
+        runtime = worker.TRIAGE_RUNTIME_BASE
+        if job_type != "ghidra-triage" and runtime and not worker.endpoint_is_local(runtime):
+            endpoint, label = runtime, "model runtime endpoint"
     if not endpoint or not worker.endpoint_is_local(endpoint):
         gpu_queue.update_status(
             ES_HOST, job_id, "failed", error=f"{label} no longer configured/local"
@@ -626,9 +631,10 @@ def main() -> int:
                 job_type, worker.TRIAGE_RUNTIME_BASE, job.get("model"), payload, ref
             )
             gpu_queue.update_status(ES_HOST, job_id, "completed", result=result)
+            text = result.get("summary") or result.get("explanation")
             detail = (
-                f"{len(result['summary'])} characters, {result.get('seconds')} s"
-                if job_type == report_llm.SUMMARY_JOB_TYPE
+                f"{len(text)} characters, {result.get('seconds')} s"
+                if text
                 else f"{result['rules_offered']} rule(s) passed the linter, {len(result['rejected'])} rejected"
             )
             print(f"[gpu-queue-drain] {job_id} ({ref}): {job_type} completed ({detail})")
