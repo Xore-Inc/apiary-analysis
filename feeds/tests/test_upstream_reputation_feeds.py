@@ -1097,3 +1097,49 @@ def test_a_failed_allowance_request_reports_nothing_of_its_url(capsys):
         assert urf.daily_limit(db, "virustotal", clock.t) == (10, "assumed")
         out = capsys.readouterr()
         assert "VT-KEY" not in out.out + out.err + "".join(db.iterdump())
+
+
+def test_the_server_a_download_address_names_is_looked_up():
+    """APIARY#4541: only source addresses were queued, so the servers that
+    captured download addresses point at were never looked up."""
+
+    class Es(Composite):
+        def req(self, method, path, body):
+            aggs = body["aggs"]["v"]
+            if "composite" in aggs:
+                return super().req(method, path, body)
+            urls = [
+                ("http://8.8.4.9/x.sh", 3),
+                ("tftp://8.8.4.9:69/x", 2),
+                ("https://[2001:4860:4860::8888]/y", 1),
+                ("http://bait.example.test/z", 4),  # a name, not an address
+                ("http://10.0.0.5/inside", 5),  # private
+                ("http://8.8.4.77/ours", 5),  # one of our own addresses
+                ("http://[broken", 1),
+                ("/just/a/path", 9),
+            ]
+            buckets = [{"key": u, "doc_count": n} for u, n in urls]
+            return {
+                "aggregations": {
+                    "v": {"buckets": buckets if aggs["terms"]["field"] == "honeypot.url" else []}
+                }
+            }
+
+    old = urf.K.es_from_env, os.environ.get("APIARY_OWN_IPS")
+    urf.K.es_from_env = lambda: Es([])
+    os.environ["APIARY_OWN_IPS"] = "8.8.4.77"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "candidates.json")
+            assert urf.main(["candidates", "--root", d, "--out", out]) == 0
+            data = json.loads(Path(out).read_text())
+    finally:
+        urf.K.es_from_env = old[0]
+        if old[1] is None:
+            del os.environ["APIARY_OWN_IPS"]
+        else:
+            os.environ["APIARY_OWN_IPS"] = old[1]
+    assert data["candidates"] == [
+        {"type": "ip", "value": "8.8.4.9", "priority": 250},
+        {"type": "ip", "value": "2001:4860:4860::8888", "priority": 50},
+    ]

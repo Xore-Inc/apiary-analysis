@@ -42,6 +42,7 @@ Commands:
                                      / rate-limited, no key in the output
   fetch     --root R [--sources ..]  feeds into R/upstream/<source>/<version>/
   candidates --out FILE              (ES client network) public source IPs,
+                                     the servers captured download URLs name,
                                      payload hashes and DNS-decoy domains seen
   lookup    --root R --candidates F  (host with internet) queue pass, writes
                                      R/reputation/export/*.jsonl + status files
@@ -2487,6 +2488,21 @@ EVENT_INDICES = (
 )
 
 
+DOWNLOAD_SCHEMES = ("http", "https", "ftp", "tftp")
+
+
+def download_server(url: str) -> str | None:
+    """The address a captured download URL names, or None: a host name is left
+    out (only a literal address is queued from a URL)."""
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+        if parts.scheme.lower() not in DOWNLOAD_SCHEMES or not parts.hostname:
+            return None
+        return str(ipaddress.ip_address(parts.hostname))
+    except ValueError:
+        return None
+
+
 def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], dict]:
     """One page of every address seen in a closed time slice, so an address too
     quiet for the busiest list is still queued once. Returns the page's buckets
@@ -2571,6 +2587,23 @@ def cmd_candidates(a) -> int:
             "aggs": {"v": {"terms": {"field": "honeypot.query", "size": a.domains}}},
         },
     )
+    urls = es.req(
+        "POST",
+        "/honeypot-v2-*/_search",
+        {
+            "size": 0,
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"range": {"@timestamp": {"gte": "now-7d"}}},
+                        {"exists": {"field": "honeypot.url"}},
+                    ],
+                    "must_not": [{"term": {"honeypot.internal_probe": True}}],
+                }
+            },
+            "aggs": {"v": {"terms": {"field": "honeypot.url", "size": a.urls}}},
+        },
+    )
     rare, cursor = (
         rare_addresses(es, read_json_file(cursor_path(a.out)), a.rare, time.time())
         if a.rare
@@ -2602,6 +2635,14 @@ def cmd_candidates(a) -> int:
         v = str(b["key"]).lower().strip(".")
         if lookupable_domain(v, domains):
             cands.append({"type": "domain", "value": v, "priority": b["doc_count"]})
+    # The servers downloads are fetched from (APIARY#4541): few, and worth more
+    # than a scanner, like a captured payload. Last, so their priority holds.
+    servers: dict[str, int] = {}
+    for b in urls.get("aggregations", {}).get("v", {}).get("buckets", []):
+        ip = download_server(str(b["key"]))
+        if ip and lookupable_ip(ip, own):
+            servers[ip] = servers.get(ip, 0) + b["doc_count"]
+    cands += [{"type": "ip", "value": ip, "priority": n * 50} for ip, n in servers.items()]
     out = {"generated_at": now_s(), "candidates": cands}
     if cursor:
         out["rare_cursor"] = cursor
@@ -2763,6 +2804,7 @@ def main(argv=None) -> int:
     c.add_argument("--ips", type=int, default=1500)
     c.add_argument("--hashes", type=int, default=500)
     c.add_argument("--domains", type=int, default=150)
+    c.add_argument("--urls", type=int, default=2000, help="captured download URLs read for servers")
     c.add_argument("--rare", type=int, default=200, help="quiet addresses per run; 0: none")
     lk = sub.add_parser("lookup")
     lk.add_argument("--root", required=True)
