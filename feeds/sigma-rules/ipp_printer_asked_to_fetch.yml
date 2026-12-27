@@ -20,7 +20,12 @@ detection:
     IppOperation:
       - 'Print-URI'
       - 'Send-URI'
-  condition: selection
+  # A sender's further prints of an hour are only named in its summary.
+  counted:
+    IppCountedPrint:
+      - 'Print-URI'
+      - 'Send-URI'
+  condition: selection or counted
 falsepositives:
   - A conformance test of an IPP client
 level: medium

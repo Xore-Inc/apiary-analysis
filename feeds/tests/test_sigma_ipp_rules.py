@@ -41,6 +41,7 @@ class IppRulesTest(unittest.TestCase):
             )
             query = backend.convert_rule(rule)[0]
             self.assertIn("honeypot.operation:", query)
+            self.assertIn("honeypot.suppressed_print_operations:", query)
             for value in values:
                 self.assertIn(value, query)
 
