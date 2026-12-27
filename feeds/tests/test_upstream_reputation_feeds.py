@@ -1117,3 +1117,9 @@ def test_the_listed_networks_load_as_rows_of_their_own_kind(monkeypatch):
     assert first["verdict"] == "malicious"
     assert first["threat"] == "network on Spamhaus ASN-DROP: NET-0"
     assert first["tags"] == ["arin", "US"]
+    # What `load` writes: the kind and the bare number the backend asks for, and
+    # no key an event-tagging policy matches on.
+    docs = [doc for _, doc in urf.K.ioc_docs(rows, "spamhaus-asndrop", "v1")]
+    doc = next(d for d in docs if d["value"] == "64500")
+    assert (doc["type"], doc["source"], doc["verdict"]) == ("asn", "spamhaus-asndrop", "malicious")
+    assert not {"network", "sha256", "domain", "ja3", "cert_sha1"} & set(doc)

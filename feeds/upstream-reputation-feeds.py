@@ -163,8 +163,8 @@ FEEDS: dict[str, dict] = {
         "parser": "asndrop",
         "min_rows": 50,
         "licence": {
-            "name": "Spamhaus DROP terms (free to use to protect your own networks; no redistribution)",
-            "url": "https://www.spamhaus.org/drop/",
+            "name": "Spamhaus DROP terms of use (free of charge; credit Spamhaus)",
+            "url": "https://www.spamhaus.org/drop/terms/",
             "notice": "The Spamhaus Project SLU, ASN-DROP list.",
         },
     },
