@@ -11,6 +11,7 @@ import json
 import os
 import stat
 import tempfile
+import urllib.error
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -1157,3 +1158,47 @@ def test_the_server_a_download_address_names_is_looked_up():
             ]
         }
     } in asked[0]
+
+
+def test_the_addresses_a_sandbox_run_names_are_looked_up_and_a_refusal_is_not_fatal():
+    """APIARY#4541: the hosts a detonated sample carries or contacts were never
+    queued."""
+
+    class Es(Composite):
+        refuse = False
+
+        def req(self, method, path, body):
+            aggs = body["aggs"]["v"]
+            if path.startswith("/sandbox-analysis-v1/"):
+                if self.refuse:
+                    raise urllib.error.HTTPError(path, 403, "Forbidden", {}, None)
+                found = {
+                    "sandbox.iocs.static_remote_ips": [("8.8.4.20", 2)],
+                    "sandbox.network_summary.remote_ips": [
+                        ("8.8.4.21", 3),
+                        ("8.8.4.20", 1),
+                        ("192.168.1.1", 9),
+                    ],
+                }[aggs["terms"]["field"]]
+                buckets = [{"key": k, "doc_count": n} for k, n in found]
+                return {"aggregations": {"v": {"buckets": buckets}}}
+            if "composite" in aggs:
+                return super().req(method, path, body)
+            return {"aggregations": {"v": {"buckets": []}}}
+
+    old = urf.K.es_from_env
+    try:
+        for refuse, want in (
+            (False, [("8.8.4.20", 100), ("8.8.4.21", 3)]),
+            (True, []),
+        ):
+            es = Es([])
+            es.refuse = refuse
+            urf.K.es_from_env = lambda es=es: es
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "candidates.json")
+                assert urf.main(["candidates", "--root", d, "--out", out]) == 0
+                data = json.loads(Path(out).read_text())
+            assert [(c["value"], c["priority"]) for c in data["candidates"]] == want
+    finally:
+        urf.K.es_from_env = old

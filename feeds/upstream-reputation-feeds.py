@@ -43,6 +43,7 @@ Commands:
   fetch     --root R [--sources ..]  feeds into R/upstream/<source>/<version>/
   candidates --out FILE              (ES client network) public source IPs,
                                      the servers captured download URLs name,
+                                     the addresses sandbox runs carry or contact,
                                      payload hashes and DNS-decoy domains seen
   lookup    --root R --candidates F  (host with internet) queue pass, writes
                                      R/reputation/export/*.jsonl + status files
@@ -2490,6 +2491,10 @@ EVENT_INDICES = (
 
 DOWNLOAD_SCHEMES = ("http", "https", "ftp", "tftp")
 DOWNLOAD_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_download.failed")
+SANDBOX_ADDRESSES = (
+    ("sandbox.iocs.static_remote_ips", 50),
+    ("sandbox.network_summary.remote_ips", 1),
+)
 
 
 def download_server(url: str) -> str | None:
@@ -2646,8 +2651,31 @@ def cmd_candidates(a) -> int:
     for b in urls.get("aggregations", {}).get("v", {}).get("buckets", []):
         ip = download_server(str(b["key"]))
         if ip and lookupable_ip(ip, own):
-            servers[ip] = servers.get(ip, 0) + b["doc_count"]
-    cands += [{"type": "ip", "value": ip, "priority": n * 50} for ip, n in servers.items()]
+            servers[ip] = servers.get(ip, 0) + b["doc_count"] * 50
+    # What a detonated sample carries in its strings, and what it tried to reach
+    # (much of that is the guest system's own traffic, so it waits at the back).
+    for field, weight in SANDBOX_ADDRESSES:
+        try:
+            runs = es.req(
+                "POST",
+                "/sandbox-analysis-v1/_search",
+                {
+                    "size": 0,
+                    "query": {"range": {"@timestamp": {"gte": "now-30d"}}},
+                    "aggs": {"v": {"terms": {"field": field, "size": a.urls}}},
+                },
+            )
+        except urllib.error.HTTPError as e:
+            if e.code not in (403, 404):
+                raise
+            # Without the read grant the other candidates are still written.
+            print(f"sandbox results not readable ({e.code}), skipped", file=sys.stderr)
+            break
+        for b in runs.get("aggregations", {}).get("v", {}).get("buckets", []):
+            ip = str(b["key"])
+            if lookupable_ip(ip, own):
+                servers[ip] = max(servers.get(ip, 0), b["doc_count"] * weight)
+    cands += [{"type": "ip", "value": ip, "priority": p} for ip, p in servers.items()]
     out = {"generated_at": now_s(), "candidates": cands}
     if cursor:
         out["rare_cursor"] = cursor
