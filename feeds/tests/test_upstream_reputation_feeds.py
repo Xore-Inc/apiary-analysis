@@ -1097,3 +1097,37 @@ def test_a_failed_allowance_request_reports_nothing_of_its_url(capsys):
         assert urf.daily_limit(db, "virustotal", clock.t) == (10, "assumed")
         out = capsys.readouterr()
         assert "VT-KEY" not in out.out + out.err + "".join(db.iterdump())
+
+
+def test_an_outdated_warning_is_looked_up_again_before_anything_else():
+    """APIARY#4541: an expired "malicious" waited in line like any address."""
+    now = 1_800_000_000.0
+    with tempfile.TemporaryDirectory() as d:
+        db = urf.open_db(d)
+        for source, value, itype, verdict in (
+            ("abuseipdb", "8.8.1.1", "ip", "malicious"),
+            ("abuseipdb", "8.8.1.2", "ip", "benign"),
+            ("virustotal", _sha(1), "sha256", "suspicious"),
+        ):
+            db.execute(
+                "INSERT INTO cache VALUES(?,?,?,?,?,?,?,?)",
+                (source, value, itype, 0, now - 1, 1, verdict, "{}"),
+            )
+        quiet = _ips(1, 3, 1)[1:]
+        busy = [{"type": "ip", "value": "8.8.1.3", "priority": 100}]
+        urf.enqueue(db, quiet + busy, now, set(), set(), {"abuseipdb"})
+        files = [
+            {"type": "sha256", "value": _sha(1), "first_seen": now - 9999},
+            {"type": "sha256", "value": _sha(2), "first_seen": now},
+        ]
+        urf.enqueue(db, files, now, set(), set(), {"virustotal"})
+
+        def order(query, source):
+            rest = []
+            while row := db.execute(query, (source, now)).fetchone():
+                rest.append(row[0])
+                db.execute("DELETE FROM queue WHERE source=? AND indicator=?", (source, row[0]))
+            return rest
+
+        assert order(urf.BUSIEST_FIRST, "abuseipdb") == ["8.8.1.1", "8.8.1.3", "8.8.1.2"]
+        assert order(urf.NEWEST_UNKNOWN_FIRST, "virustotal") == [_sha(1), _sha(2)]

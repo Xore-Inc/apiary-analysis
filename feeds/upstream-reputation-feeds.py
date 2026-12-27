@@ -1980,6 +1980,12 @@ def save_cursor(candidates_path: str) -> None:
     os.replace(path + ".tmp", path)
 
 
+# Added to the priority of an indicator whose outdated answer was a warning, so
+# it is looked up again before anything else (APIARY#4541). Above any event
+# count and any timestamp.
+WARNED = 1e12
+
+
 def priority_for(spec: dict, candidate: dict, ts: float) -> float:
     if spec.get("newest_first"):
         return float(candidate.get("first_seen") or ts)
@@ -2008,14 +2014,15 @@ def enqueue(
             if t not in spec["types"] or not lookupable(t, v, own, domains):
                 continue
             hit = db.execute(
-                "SELECT expires_at FROM cache WHERE source=? AND indicator=?", (name, v)
+                "SELECT expires_at, verdict FROM cache WHERE source=? AND indicator=?", (name, v)
             ).fetchone()
             if hit and hit[0] > ts:
                 continue
+            warned = WARNED if hit and hit[1] in ("malicious", "suspicious") else 0
             db.execute(
                 "INSERT INTO queue(source, indicator, itype, priority, queued_at, next_try) VALUES(?,?,?,?,?,0) "
                 "ON CONFLICT(source, indicator) DO UPDATE SET priority=excluded.priority",
-                (name, v, t, priority_for(spec, c, ts), ts),
+                (name, v, t, priority_for(spec, c, ts) + warned, ts),
             )
             n += 1
     # Expiry only drops the request. It never writes a verdict. The number
@@ -2157,10 +2164,11 @@ def do_lookup(
 _PICK = "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
 BUSIEST_FIRST = _PICK + "priority DESC, queued_at ASC LIMIT 1"
 OLDEST_FIRST = _PICK + "queued_at ASC, priority DESC LIMIT 1"
-# priority is the first sighting here; what another source already found is last.
+# priority is the first sighting here; what another source already found is last,
+# an outdated warning of this source first.
 NEWEST_UNKNOWN_FIRST = (
     "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
-    "EXISTS(SELECT 1 FROM cache c WHERE c.indicator=queue.indicator AND c.source<>queue.source "
+    "priority >= 1e12 DESC, EXISTS(SELECT 1 FROM cache c WHERE c.indicator=queue.indicator AND c.source<>queue.source "
     "AND c.found=1), priority DESC, queued_at DESC LIMIT 1"
 )
 
