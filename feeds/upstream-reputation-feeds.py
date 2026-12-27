@@ -2498,8 +2498,9 @@ DOWNLOAD_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_download
 # at the back (much of that is the guest system's own traffic).
 SANDBOX_ADDRESSES = (("carried", 50), ("contacted", 1))
 SANDBOX_FILE = "sandbox-addresses.json"
-# A run that reached for more public addresses than this was scanning: those are
-# its targets, not hosts it depends on.
+# The contacted addresses of a run are kept only up to this many. A larger number
+# is taken to be a scanning sample's targets or the guest system's own traffic,
+# neither of them hosts the sample depends on.
 SCAN_ADDRESSES = 20
 SANDBOX_RESULT_MAX = 32 << 20
 SANDBOX_DAYS = 30
