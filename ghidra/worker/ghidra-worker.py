@@ -4225,8 +4225,8 @@ def analyse_embedded(
     recorded apart, each with the reason it did not happen:
 
         storage    stored | integrity_failure | failed
-        analysis   analysed | reused | failed | node_limit | unsupported_kind |
-                   not_stored
+        analysis   analysed | reused | failed | write_failed | node_limit |
+                   unsupported_kind | not_stored
         traversal  scanned | reused | failed | depth_limit | not_reached |
                    not_applicable
     """
@@ -4261,7 +4261,8 @@ def analyse_embedded(
         child_sha = child.get("sha256")
         child_result = None
         inner: dict = {}
-        storage, traversal = "stored", "not_reached"
+        storage, analysis, traversal = "stored", "failed", "not_reached"
+        result_unwritten = False
         try:
             path = store_embedded(child, sha, depth)
         except OSError as e:
@@ -4286,26 +4287,44 @@ def analyse_embedded(
             try:
                 child_result = analyse_one(client, child_sha, path, requested_at, depth + 1, budget)
                 child_result.pop("revdeck_deferred", None)
-                # Written before its own children are analysed, so a triage
-                # job queued for it finds the file; the digest is patched in.
-                write_result(child_sha, child_result)
-                analysis = "analysed"
-                inner = (
-                    analyse_embedded(client, child_sha, path, requested_at, depth + 1, budget, name)
-                    or {}
-                )
-                traversal = inner.get("scan", "failed")
-                patch_result_field(child_sha, "embedded", inner or None)
-                child_result["embedded"] = inner
             except Exception as e:  # noqa: BLE001 -- one bad child must not lose its parent
                 log(f"  [!] embedded {child_sha[:12]} analysis failed: {e!r}")
-                if child_result is None:
-                    analysis = "failed"
+                analysis = "failed"
+                child_result = None
+                try:
                     write_result(
                         child_sha, ghidra_failure_result(child_sha, requested_at, f"embedded: {e}")
                     )
+                except Exception as we:  # noqa: BLE001 -- parent continues if failure result cannot be written
+                    log(f"  [!] embedded {child_sha[:12]} failure result not written: {we!r}")
+                    result_unwritten = True
+                    budget["seen"].discard(child_sha)
+            else:
+                # Written before its own children are analysed, so a triage
+                # job queued for it finds the file; the digest is patched in.
+                try:
+                    write_result(child_sha, child_result)
+                except Exception as e:  # noqa: BLE001 -- one bad child must not lose its parent
+                    log(f"  [!] embedded {child_sha[:12]} result not written: {e!r}")
+                    analysis = "write_failed"
+                    result_unwritten = True
+                    budget["seen"].discard(child_sha)
+                    child_result = None
                 else:
-                    traversal = "failed"
+                    analysis = "analysed"
+                    try:
+                        inner = (
+                            analyse_embedded(
+                                client, child_sha, path, requested_at, depth + 1, budget, name
+                            )
+                            or {}
+                        )
+                        traversal = inner.get("scan", "failed")
+                        patch_result_field(child_sha, "embedded", inner or None)
+                        child_result["embedded"] = inner
+                    except Exception as e:  # noqa: BLE001 -- child result stands even if traversal fails
+                        log(f"  [!] embedded {child_sha[:12]} traversal failed: {e!r}")
+                        traversal = "failed"
         if analysis == "node_limit":
             log(f"  [.] embedded {child_sha[:12]}: stored, not analysed (node limit)")
         digest = _child_digest(child, child_result, depth)
@@ -4318,8 +4337,9 @@ def analyse_embedded(
         )
         if inner.get("skipped"):
             digest["skipped"] = inner["skipped"]
-        if storage != "stored":
-            # Nothing is stored under this hash, so nothing may link to it.
+        if storage != "stored" or result_unwritten:
+            # Nothing is stored or no result file was written under this hash,
+            # so nothing may link to it.
             digest["sha256"] = None
         children.append(digest)
     return {

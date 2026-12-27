@@ -311,6 +311,75 @@ class NestedFilesTest(unittest.TestCase):
         self.assertEqual([c["analysis"] for c in found["children"]], ["failed", "analysed"])
         self.assertEqual(found["coverage"]["unexamined"], 1)
 
+    def test_a_write_failure_on_first_child_reports_failure_and_keeps_sibling(self) -> None:
+        one_sha = hashlib.sha256(b"one").hexdigest()
+        two_sha = hashlib.sha256(b"two").hexdigest()
+        written: list[str] = []
+
+        def flaky_write(sha, _payload):
+            if sha == one_sha:
+                raise OSError("disk full")
+            written.append(sha)
+
+        self.worker.write_result = flaky_write
+        self.tree = {b"root": {"children": [self.child(b"one", 1), self.child(b"two", 2)]}}
+        found = self.run_on(b"root")
+        first, second = found["children"]
+        self.assertEqual((first["analysis"], first["traversal"]), ("write_failed", "not_reached"))
+        self.assertIsNone(first["sha256"])
+        self.assertNotIn("exit_status", first)
+        self.assertEqual((second["analysis"], second["traversal"]), ("analysed", "scanned"))
+        self.assertEqual(second["sha256"], two_sha)
+        self.assertEqual(second["exit_status"], "ok")
+        self.assertEqual(written, [two_sha])
+        self.assertEqual(found["coverage"]["analysed"], 1)
+        self.assertEqual(found["coverage"]["unexamined"], 1)
+        self.assertFalse(found["coverage"]["complete"])
+
+    def test_a_write_failure_on_second_child_does_not_inherit_first_status(self) -> None:
+        one_sha = hashlib.sha256(b"one").hexdigest()
+        two_sha = hashlib.sha256(b"two").hexdigest()
+        written: list[str] = []
+
+        def flaky_write(sha, _payload):
+            if sha == two_sha:
+                raise OSError("read-only spool")
+            written.append(sha)
+
+        self.worker.write_result = flaky_write
+        self.tree = {b"root": {"children": [self.child(b"one", 1), self.child(b"two", 2)]}}
+        found = self.run_on(b"root")
+        first, second = found["children"]
+        self.assertEqual((first["analysis"], first["traversal"]), ("analysed", "scanned"))
+        self.assertEqual(first["sha256"], one_sha)
+        self.assertEqual(first["exit_status"], "ok")
+        self.assertEqual((second["analysis"], second["traversal"]), ("write_failed", "not_reached"))
+        self.assertIsNone(second["sha256"])
+        self.assertNotIn("exit_status", second)
+        self.assertEqual(written, [one_sha])
+        self.assertEqual(found["coverage"]["analysed"], 1)
+        self.assertEqual(found["coverage"]["unexamined"], 1)
+        self.assertFalse(found["coverage"]["complete"])
+
+    def test_a_descendant_traversal_failure_keeps_written_analysis_distinct(self) -> None:
+        one_sha = hashlib.sha256(b"one").hexdigest()
+        real_post = self.worker._statictools_post
+
+        def broken_descendants(path, data):
+            if data == b"one":
+                raise RuntimeError("sidecar crashed")
+            return real_post(path, data)
+
+        self.worker._statictools_post = broken_descendants
+        self.tree = {b"root": {"children": [self.child(b"one", 1)]}}
+        found = self.run_on(b"root")
+        child = found["children"][0]
+        self.assertEqual((child["analysis"], child["traversal"]), ("analysed", "failed"))
+        self.assertEqual(child["sha256"], one_sha)
+        self.assertEqual(found["coverage"]["analysed"], 1)
+        self.assertEqual(found["coverage"]["unexamined"], 1)
+        self.assertFalse(found["coverage"]["complete"])
+
 
 if __name__ == "__main__":
     unittest.main()

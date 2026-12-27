@@ -423,6 +423,7 @@
                   "analysed",
                   "reused",
                   "failed",
+                  "write_failed",
                   "node_limit",
                   "unsupported_kind",
                   "not_stored"
