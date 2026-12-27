@@ -19,19 +19,30 @@ internal correlation UUIDs, not the actual authorization code or
 credential value -- but the allowlist stays explicit rather than "store
 whatever Keycloak sends" so a future Keycloak version adding a more
 sensitive detail key doesn't silently start leaking it.
+
+Progress (#4692): the events are read in time windows, oldest first. A window
+counts only when Keycloak's answer holds all of it and Elasticsearch has
+acknowledged every one of its events; then, and only then, the checkpoint moves
+to its end. Whatever stops a cycle, the next one starts at the last confirmed
+window. The event id is the document id, so reading a window again never
+stores an event twice.
 """
 
 import argparse
 import json
 import os
+import random
 import sys
 import tempfile
 import time
-from datetime import UTC, datetime, timedelta
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 import requests
-from elasticsearch import Elasticsearch
+from elasticsearch import Elasticsearch, NotFoundError, TransportError
+from elasticsearch.helpers import streaming_bulk
 from loguru import logger
 
 # ---------------------------------------------------------------------------
@@ -40,12 +51,19 @@ from loguru import logger
 ES_HOST = os.getenv("ES_HOST", "http://elasticsearch:9200")
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "60"))  # seconds
 
-# #2219: Keycloak caps every admin-events response at `max` rows and
-# truncates silently -- HTTP 200, a valid JSON array, just fewer events
-# than the day actually holds. fetch_login_errors walks `first` forward
-# until a page comes back short; these knobs bound that walk.
+# #2219: Keycloak cuts every answer at `max` rows without saying so. An answer
+# with this many rows may therefore be cut, and its window is halved.
 PAGE_SIZE = int(os.getenv("AUTH_EVENTS_PAGE_SIZE", "1000"))
-MAX_PAGES_PER_DAY = int(os.getenv("AUTH_EVENTS_MAX_PAGES_PER_DAY", "100"))
+# An event appears only once its sign-in request is stored, a moment after its
+# own time: every cycle reads this much before the checkpoint again.
+OVERLAP_MS = int(os.getenv("AUTH_EVENTS_OVERLAP_SECONDS", "600")) * 1000
+MAX_WINDOW_MS = 24 * 3600 * 1000
+# A long backlog is caught up in cycles of about this length: each has a fresh
+# token (they live five minutes) and shows its progress.
+CYCLE_SECONDS = 30
+BULK_ITEMS = 500
+BULK_BYTES = 2 * 1024 * 1024
+WRITE_ATTEMPTS = 4
 
 KEYCLOAK_ISSUER_URL = os.getenv(
     "KEYCLOAK_ISSUER_URL", ""
@@ -57,6 +75,7 @@ KEYCLOAK_CLIENT_SECRET_FILE = os.getenv("KEYCLOAK_CLIENT_SECRET_FILE", "/run/sec
 EVENTS_INDEX = "auth-failure-events"
 STATE_INDEX = "auth-events-worker-state"
 STATE_DOC_ID = "checkpoint"
+PROGRESS_DOC_ID = "progress"
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 
@@ -148,115 +167,56 @@ def ensure_index(es: Elasticsearch, index: str, mapping: dict) -> None:
         logger.info(f"Created index {index}")
 
 
+class Unconfirmed(Exception):
+    """A window that is not completely read or not completely stored."""
+
+
+@dataclass
+class Progress:
+    """What this process has done. Totals only: no event, no name, no address."""
+
+    last_contact_ms: int | None = None  # Keycloak answered
+    confirmed_ms: int | None = None  # everything up to here is stored
+    items: Counter = field(default_factory=Counter)
+
+    def report(self, now_ms: int) -> dict:
+        def iso(ms: int | None) -> str | None:
+            return None if ms is None else datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat()
+
+        return {
+            "last_contact_at": iso(self.last_contact_ms),
+            "confirmed_until": iso(self.confirmed_ms),
+            "oldest_unconfirmed_age_seconds": None
+            if self.confirmed_ms is None
+            else max(0, (now_ms - self.confirmed_ms) // 1000),
+            "events_stored_total": self.items["stored"],
+            "events_already_stored_total": self.items["already_stored"],
+            "events_reduced_total": self.items["reduced"],
+            "events_retried_total": self.items["retried"],
+            "events_unconfirmed_total": self.items["unconfirmed"],
+        }
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
 def load_checkpoint(es: Elasticsearch) -> int:
-    """Last processed Keycloak event `time` (epoch millis). Keycloak events
-    carry a stable unique `id`, used as this worker's ES document _id (see
-    write_events) -- re-processing the same event on overlapping fetches is
-    therefore a harmless no-op, not a duplicate, so this checkpoint only
-    needs to be a coarse "don't refetch ancient history" bound, unlike
-    ml-worker's own equal-timestamp seen_ids tracking (STATE_INDEX docstring
-    there) which exists because ITS source events have no such natural key.
-    """
+    """Everything up to this time (epoch millis) is stored. Only a missing
+    document means a first run. Any other failure ends the cycle: taking it for
+    a first run would skip a backlog older than a day."""
     try:
         doc = es.get(index=STATE_INDEX, id=STATE_DOC_ID)
-        return int(doc["_source"]["last_time_ms"])
-    except Exception:
-        # First run: start from 24h ago, not the epoch -- avoids a
-        # first-run flood from Keycloak's full 90-day event retention
-        # (eventsExpiration in apiary-realm.json) landing in ES all at once.
-        return int((datetime.now(UTC) - timedelta(hours=24)).timestamp() * 1000)
+    except NotFoundError:
+        # Start from 24h ago, not the epoch -- avoids a first-run flood from
+        # Keycloak's full 90-day event retention (eventsExpiration in
+        # apiary-realm.json) landing in ES all at once.
+        return now_ms() - 24 * 3600 * 1000
+    return int(doc["_source"]["last_time_ms"])
 
 
 def save_checkpoint(es: Elasticsearch, last_time_ms: int) -> None:
     es.index(index=STATE_INDEX, id=STATE_DOC_ID, document={"last_time_ms": last_time_ms})
-
-
-def fetch_login_errors_page(token: str, date_from: str, first: int, page_size: int) -> list:
-    resp = requests.get(
-        f"{issuer_base()}/events",
-        params={"type": "LOGIN_ERROR", "dateFrom": date_from, "first": first, "max": page_size},
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=15,
-    )
-    resp.raise_for_status()
-    return resp.json()
-
-
-def fetch_login_errors(
-    token: str, date_from: str, *, page_size: int = PAGE_SIZE, max_pages: int = MAX_PAGES_PER_DAY
-) -> tuple[list, bool]:
-    """Two separate Keycloak quirks shape this fetch:
-
-    1. `dateFrom` filters at DAY granularity only (confirmed live,
-       2026-08-09 -- a bare yyyy-MM-dd, no time-of-day component accepted),
-       so this always returns the whole day and the caller keeps filtering
-       to `time > checkpoint` itself rather than relying on the API for
-       sub-day precision.
-    2. (#2219) Every response is silently capped at `max` rows -- HTTP 200,
-       a valid array, no marker that anything is missing. A single-page
-       fetch permanently dropped everything past row 1,000 on any day busy
-       enough (exactly a credential-spray burst against this endpoint's own
-       SSO front door), so pages walk `first` forward until one comes back
-       short. Nothing here assumes which end of the day Keycloak orders
-       from, or that consecutive windows are disjoint -- overlapping or
-       repeated rows are harmless because each event's stable `id` becomes
-       its ES document _id downstream (write_events).
-
-    Returns (events, drained). drained=False means MAX_PAGES_PER_DAY full
-    pages came back without ever reaching a short one -- server-side
-    misbehaviour, not a bigger day -- and the caller must hold the
-    checkpoint back from past this day so the next cycle re-drains it.
-    """
-    all_events: list = []
-    for pages_fetched in range(1, max_pages + 1):
-        page = fetch_login_errors_page(
-            token, date_from, first=(pages_fetched - 1) * page_size, page_size=page_size
-        )
-        if not isinstance(page, list):
-            raise ValueError(
-                f"unexpected non-list response from Keycloak events API: {type(page).__name__}"
-            )
-        all_events.extend(page)
-        if len(page) < page_size:
-            if pages_fetched > 1:
-                # Deliberate audit trail for large days (#2219): nothing was
-                # lost -- every row above the old cap is ingested -- but a
-                # LOGIN_ERROR volume this size is itself worth an operator's
-                # attention.
-                logger.warning(
-                    f"day {date_from}: {len(all_events)} LOGIN_ERROR event(s) across "
-                    f"{pages_fetched} page(s) -- heavy day, no truncation"
-                )
-            return all_events, True
-
-    logger.error(
-        f"day {date_from}: still consuming full {page_size}-row page(s) after {max_pages} "
-        f"({len(all_events)} event(s)) -- pager never saw a short page; stopping this day "
-        f"incomplete. The checkpoint will hold back from past it and the next cycle re-drains."
-    )
-    return all_events, False
-
-
-def collect_new_events(token: str, checkpoint: int, start_date, today) -> tuple[list, bool]:
-    """Days strictly ascending from start_date through today, client-side
-    filtered to `time > checkpoint` per #1066's day-granularity contract.
-
-    Returns (new_events, fully_drained). fully_drained=False stops the walk
-    at the first day whose pager could not finish: everything collected up
-    to there is valid (duplicate-free via overwrite on the next pass), but
-    walking PAST an incompletely-drained day while its tail is still missing
-    would fence that tail behind the checkpoint forever -- the exact failure
-    mode #2219 describes. Days partition time, so nothing later can carry a
-    timestamp inside the blocked day's gap either way."""
-    all_new: list = []
-    d = start_date
-    while d <= today:
-        events_for_day, drained = fetch_login_errors(token, d.isoformat())
-        all_new.extend(e for e in events_for_day if e["time"] > checkpoint)
-        if not drained:
-            return all_new, False
-        d += timedelta(days=1)
-    return all_new, True
 
 
 def redact(event: dict) -> dict:
@@ -274,20 +234,138 @@ def redact(event: dict) -> dict:
     }
 
 
-def write_events(es: Elasticsearch, events: list) -> None:
-    for event in events:
-        doc = redact(event)
-        # event_id as the ES _id: indexing the same Keycloak event twice
-        # (an overlapping day refetch) overwrites the identical document
-        # rather than creating a duplicate -- see load_checkpoint's docstring.
-        es.index(index=EVENTS_INDEX, id=doc["event_id"], document=doc)
+def reduced(doc: dict) -> dict:
+    """The event without the fields a visitor can shape: what is stored when
+    Elasticsearch refuses the whole one. One odd event must neither vanish nor
+    hold back all that follow."""
+    return {k: doc[k] for k in ("@timestamp", "event_id", "type", "realm")} | {"reduced": True}
 
 
-def write_status(ok: bool) -> None:
-    payload = {"ok": ok, "updated_at": datetime.now(UTC).isoformat()}
+def fetch_window(token: str, start_ms: int, end_ms: int) -> list[dict] | None:
+    """The redacted events from start_ms to end_ms, both included. None when
+    the answer is full: rows may be missing, so the caller asks for less.
+
+    One answer per window instead of pages: events share a millisecond, and
+    Keycloak orders by time alone, so a row at the border of two pages can be
+    in neither."""
+    resp = requests.get(
+        f"{issuer_base()}/events",
+        params={
+            "type": "LOGIN_ERROR",
+            "dateFrom": start_ms,
+            "dateTo": end_ms,
+            "first": 0,
+            "max": PAGE_SIZE,
+        },
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    events = resp.json()
+    if not isinstance(events, list):
+        raise ValueError(
+            f"unexpected non-list response from Keycloak events API: {type(events).__name__}"
+        )
+    if any(not start_ms <= e["time"] <= end_ms for e in events):
+        raise ValueError("Keycloak answered with events outside the requested window")
+    if len(events) >= PAGE_SIZE:
+        return None
+    return [redact(e) for e in events]
+
+
+def write_events(es: Elasticsearch, docs: list[dict], items: Counter) -> None:
+    """Stores every document or raises Unconfirmed. An item counts as stored
+    when its own result says so, not when the request as a whole succeeded."""
+    pending = {doc["event_id"]: doc for doc in docs}
+    causes: Counter = Counter()
+    for attempt in range(WRITE_ATTEMPTS):
+        if not pending:
+            return
+        if attempt:
+            items["retried"] += len(pending)
+            time.sleep(random.uniform(0.5, 1) * 2 ** (attempt - 1))  # noqa: S311 -- jitter
+        causes.clear()
+        actions = [
+            # `create`: an event that is already there answers 409 and stays.
+            {"_op_type": "create", "_index": EVENTS_INDEX, "_id": event_id, "_source": doc}
+            for event_id, doc in pending.items()
+        ]
+        try:
+            for ok, item in streaming_bulk(
+                es,
+                actions,
+                chunk_size=BULK_ITEMS,
+                max_chunk_bytes=BULK_BYTES,
+                raise_on_error=False,
+                raise_on_exception=False,
+            ):
+                result = item["create"]
+                event_id, status = result["_id"], result["status"]
+                if ok or status == 409:
+                    doc = pending.pop(event_id)
+                    items["already_stored" if not ok else "stored"] += 1
+                    items["reduced"] += bool(ok and doc.get("reduced"))
+                    continue
+                causes[status] += 1
+                # The item itself was refused, not the request around it.
+                if status == 400 and "exception" not in result:
+                    pending[event_id] = reduced(pending[event_id])
+        except TransportError as exc:
+            causes[type(exc).__name__] += 1
+    if pending:
+        items["unconfirmed"] += len(pending)
+        raise Unconfirmed(
+            f"{len(pending)} of {len(docs)} event(s) not stored after {WRITE_ATTEMPTS} "
+            f"attempts, by cause: {dict(causes)}"
+        )
+
+
+def run_cycle(es: Elasticsearch, token: str, progress: Progress) -> bool:
+    """Reads, stores and confirms window after window up to now. False when
+    the cycle's time is over before that; the next one goes on from there."""
+    deadline = time.monotonic() + CYCLE_SECONDS
+    end = now_ms()
+    confirmed = progress.confirmed_ms = load_checkpoint(es)
+    start = confirmed - OVERLAP_MS
+    size = MAX_WINDOW_MS
+    while start <= end:
+        stop = min(end, start + size - 1)
+        docs = fetch_window(token, start, stop)
+        progress.last_contact_ms = now_ms()
+        write_status(True, progress)
+        if docs is None:
+            if start == stop:
+                raise Unconfirmed(f"{PAGE_SIZE} or more events within one millisecond")
+            size = (stop - start + 1) // 2
+            continue
+        write_events(es, docs, progress.items)
+        if stop > confirmed:
+            save_checkpoint(es, stop)
+            confirmed = progress.confirmed_ms = stop
+        start = stop + 1
+        if len(docs) < PAGE_SIZE // 4:
+            size = min(size * 2, MAX_WINDOW_MS)
+        if time.monotonic() > deadline:
+            return start > end
+    return True
+
+
+def write_status(ok: bool, progress: Progress) -> None:
+    payload = {"ok": ok, "updated_at": datetime.now(UTC).isoformat(), **progress.report(now_ms())}
     temporary = STATUS_PATH.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload), encoding="utf-8")
     temporary.replace(STATUS_PATH)
+
+
+def publish(es: Elasticsearch, complete: bool, progress: Progress) -> None:
+    """The totals beside the checkpoint: the last contact with Keycloak and the
+    confirmed progress are two numbers, so a poll that works but stores nothing
+    is seen."""
+    report = progress.report(now_ms()) | {"complete": complete}
+    try:
+        es.index(index=STATE_INDEX, id=PROGRESS_DOC_ID, document=report)
+    except Exception as exc:
+        logger.warning(f"Progress not published: {type(exc).__name__}")
 
 
 def healthcheck() -> int:
@@ -343,36 +421,25 @@ def run_worker() -> None:
     client_secret = read_client_secret()
     logger.info(f"auth-events-worker starting, polling every {POLL_INTERVAL}s")
 
+    progress = Progress()
     while True:
-        cycle_start = time.time()
+        cycle_start = time.monotonic()
+        stored, complete, ok = progress.items["stored"], False, True
         try:
-            checkpoint = load_checkpoint(es)
-            token = fetch_admin_token(client_secret)
-
-            # Cover every day from the checkpoint through today (inclusive)
-            # -- almost always just today, except right after a restart
-            # that's been down across a UTC day boundary.
-            start_date = datetime.fromtimestamp(checkpoint / 1000, tz=UTC).date()
-            today = datetime.now(UTC).date()
-            all_new, fully_drained = collect_new_events(token, checkpoint, start_date, today)
-
-            if all_new:
-                write_events(es, all_new)
-                # Advancing to max(e["time"]) is safe even when
-                # fully_drained is False: collect_new_events stops the walk
-                # at the first undrained day, so everything in all_new is
-                # bounded by that day -- which the next cycle re-enters via
-                # its own start_date anyway (#2219).
-                new_checkpoint = max(e["time"] for e in all_new)
-                save_checkpoint(es, new_checkpoint)
-                logger.info(f"Wrote {len(all_new)} new LOGIN_ERROR event(s)")
-            write_status(True)
+            complete = run_cycle(es, fetch_admin_token(client_secret), progress)
         except Exception as exc:
-            logger.error(f"Cycle failed: {exc}")
-            write_status(False)
-
-        elapsed = time.time() - cycle_start
-        time.sleep(max(0, POLL_INTERVAL - elapsed))
+            ok = False
+            logger.error(f"Cycle failed, checkpoint kept: {exc}")
+        write_status(ok, progress)
+        publish(es, complete, progress)
+        if new := progress.items["stored"] - stored:
+            logger.info(f"Stored {new} new LOGIN_ERROR event(s)")
+        if ok and not complete:
+            logger.warning(
+                f"Catching up, confirmed until {progress.report(now_ms())['confirmed_until']}"
+            )
+            continue
+        time.sleep(max(0, POLL_INTERVAL - (time.monotonic() - cycle_start)))
 
 
 if __name__ == "__main__":
