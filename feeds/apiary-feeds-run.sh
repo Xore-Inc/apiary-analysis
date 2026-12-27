@@ -33,6 +33,7 @@ py_image=ghcr.io/xore-inc/base-python:3.15-alpine@sha256:31a5aef6af9db17f5ce5395
 sigma_image=$(cat "$bin/sigma-image" 2>/dev/null || echo apiary-sigma:latest)
 # The acceptance sample (#4339): WannaCry, matched by upstream rules on every build.
 expect_sha=ca076102fad87da50fd422d479fd2c8f0ed5ec8466b6d4282a36c99b236b7354
+sandbox_exports=(/var/lib/honeypot-sandbox/export /var/lib/honeypot-windows-sandbox/export /var/lib/honeypot-ghosts-sandbox/export)
 sample_roots=(/var/lib/docker/volumes/dionaea-lib/_data/binaries /opt/stacks/apiary/logs/cowrie/downloads)
 rc=0
 
@@ -220,6 +221,10 @@ case "$mode" in
     fi
     ;;
   reputation)
+    # On the host, without network: only the addresses of the sandbox results
+    # reach the candidate step, which has no right to the results themselves.
+    install -d -m 0755 "$knowledge/observed"
+    step urp sandbox-addresses --out "$knowledge/observed/sandbox-addresses.json" "${sandbox_exports[@]}"
     step rep_candidates
     step urp lookup --root "$knowledge" --candidates "$knowledge/observed/candidates.json" --max-seconds 780
     step rep_load --mode lookups

@@ -11,7 +11,6 @@ import json
 import os
 import stat
 import tempfile
-import urllib.error
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -1160,31 +1159,47 @@ def test_the_server_a_download_address_names_is_looked_up():
     } in asked[0]
 
 
-def test_the_addresses_a_sandbox_run_names_are_looked_up_and_a_refusal_is_not_fatal():
+def _run_file(d, name, carried=(), contacted=()):
+    Path(d, name).write_text(
+        json.dumps(
+            {
+                "iocs": {"static_remote_ips": list(carried)},
+                "network_summary": {"remote_ips": list(contacted)},
+                "stdout": "never leaves the file",
+            }
+        )
+    )
+
+
+def test_only_addresses_leave_the_sandbox_results_and_a_scan_leaves_no_targets():
     """APIARY#4541: the hosts a detonated sample carries or contacts were never
-    queued."""
+    queued. A scanning sample reaches thousands of addresses: its victims."""
+    with tempfile.TemporaryDirectory() as d:
+        runs = Path(d, "export")
+        runs.mkdir()
+        _run_file(runs, "a.json", ["8.8.4.20"], ["8.8.4.21", "8.8.4.20", "192.168.1.1", "x"])
+        _run_file(runs, "scan.json", ["8.8.4.22"], [f"8.8.5.{i}" for i in range(21)])
+        _run_file(runs, "status.json", ["8.8.4.23"])
+        _run_file(runs, "old.json", ["8.8.4.24"])
+        os.utime(runs / "old.json", (0, 0))
+        (runs / "broken.json").write_text("{")
+        (runs / "list.json").write_text("[1]")
+        Path(d, "outside").write_text('{"iocs": {"static_remote_ips": ["8.8.4.25"]}}')
+        (runs / "link.json").symlink_to(Path(d, "outside"))
+        out = os.path.join(d, "sandbox-addresses.json")
+        assert urf.main(["sandbox-addresses", "--out", out, str(runs), d + "/missing"]) == 0
+        assert json.loads(Path(out).read_text()) == {
+            "carried": {"8.8.4.20": 1, "8.8.4.22": 1},
+            "contacted": {"8.8.4.20": 1, "8.8.4.21": 1},
+        }
 
+
+def test_candidates_takes_the_sandbox_addresses_from_that_file(monkeypatch):
     class Es(Composite):
-        refuse = False
-
         def req(self, method, path, body):
             aggs = body["aggs"]["v"]
-            if path.startswith("/sandbox-analysis-v1/"):
-                if self.refuse:
-                    raise urllib.error.HTTPError(path, 403, "Forbidden", {}, None)
-                found = {
-                    "sandbox.iocs.static_remote_ips": [("8.8.4.20", 2)],
-                    "sandbox.network_summary.remote_ips": [
-                        ("8.8.4.21", 3),
-                        ("8.8.4.20", 1),
-                        ("192.168.1.1", 9),
-                    ],
-                }[aggs["terms"]["field"]]
-                buckets = [{"key": k, "doc_count": n} for k, n in found]
-                return {"aggregations": {"v": {"buckets": buckets}}}
             if "composite" in aggs:
                 return super().req(method, path, body)
-            # One of them is also the busiest source.
             busy = [{"key": "8.8.4.21", "doc_count": 900}]
             return {
                 "aggregations": {
@@ -1192,20 +1207,19 @@ def test_the_addresses_a_sandbox_run_names_are_looked_up_and_a_refusal_is_not_fa
                 }
             }
 
-    old = urf.K.es_from_env
-    try:
-        # The queue keeps the last priority it is given: it must be the highest.
-        for refuse, want in (
-            (False, [("8.8.4.21", 900), ("8.8.4.20", 100), ("8.8.4.21", 900)]),
-            (True, [("8.8.4.21", 900)]),
-        ):
-            es = Es([])
-            es.refuse = refuse
-            urf.K.es_from_env = lambda es=es: es
-            with tempfile.TemporaryDirectory() as d:
-                out = os.path.join(d, "candidates.json")
-                assert urf.main(["candidates", "--root", d, "--out", out]) == 0
-                data = json.loads(Path(out).read_text())
-            assert [(c["value"], c["priority"]) for c in data["candidates"]] == want
-    finally:
-        urf.K.es_from_env = old
+    monkeypatch.setattr(urf.K, "es_from_env", lambda: Es([]))
+    monkeypatch.setenv("APIARY_OWN_IPS", "8.8.4.77")
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "sandbox-addresses.json").write_text(
+            json.dumps(
+                {
+                    "carried": {"8.8.4.20": 2, "8.8.4.77": 1},
+                    "contacted": {"8.8.4.21": 3, "8.8.4.20": 1, "10.0.0.1": 9},
+                }
+            )
+        )
+        out = os.path.join(d, "candidates.json")
+        assert urf.main(["candidates", "--root", d, "--out", out]) == 0
+        got = [(c["value"], c["priority"]) for c in json.loads(Path(out).read_text())["candidates"]]
+    # The queue keeps the last priority it is given: it must be the highest.
+    assert got == [("8.8.4.21", 900), ("8.8.4.20", 100), ("8.8.4.21", 900)]

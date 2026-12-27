@@ -41,6 +41,8 @@ Commands:
   validate  [--key-dir D]            one harmless call per key, valid / invalid
                                      / rate-limited, no key in the output
   fetch     --root R [--sources ..]  feeds into R/upstream/<source>/<version>/
+  sandbox-addresses --out FILE DIR.. (host, no network) the public addresses the
+                                     sandbox result files name, nothing else
   candidates --out FILE              (ES client network) public source IPs,
                                      the servers captured download URLs name,
                                      the addresses sandbox runs carry or contact,
@@ -2491,10 +2493,16 @@ EVENT_INDICES = (
 
 DOWNLOAD_SCHEMES = ("http", "https", "ftp", "tftp")
 DOWNLOAD_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_download.failed")
-SANDBOX_ADDRESSES = (
-    ("sandbox.iocs.static_remote_ips", 50),
-    ("sandbox.network_summary.remote_ips", 1),
-)
+# Addresses from the sandbox result files, and their weight as candidates: what a
+# sample carries weighs like a captured payload; what a run tried to reach waits
+# at the back (much of that is the guest system's own traffic).
+SANDBOX_ADDRESSES = (("carried", 50), ("contacted", 1))
+SANDBOX_FILE = "sandbox-addresses.json"
+# A run that reached for more public addresses than this was scanning: those are
+# its targets, not hosts it depends on.
+SCAN_ADDRESSES = 20
+SANDBOX_RESULT_MAX = 32 << 20
+SANDBOX_DAYS = 30
 
 
 def download_server(url: str) -> str | None:
@@ -2507,6 +2515,55 @@ def download_server(url: str) -> str | None:
         return str(ipaddress.ip_address(parts.hostname))
     except ValueError:
         return None
+
+
+def public_addresses(values) -> set[str]:
+    """The public addresses among `values`; anything else is left out."""
+    if not isinstance(values, list):
+        return set()
+    return {str(v).strip() for v in values if lookupable_ip(str(v), set())}
+
+
+def sandbox_addresses(dirs: list[str], now: float) -> dict[str, dict[str, int]]:
+    """The public addresses the sandbox result files of the last days name, with
+    the number of runs naming each. Only addresses leave this function."""
+    out: dict[str, dict[str, int]] = {kind: {} for kind, _ in SANDBOX_ADDRESSES}
+    for d in dirs:
+        try:
+            entries = sorted(os.scandir(d), key=lambda x: x.name)
+        except OSError as e:
+            print(f"sandbox results {d} not readable ({e.strerror}), skipped", file=sys.stderr)
+            continue
+        for entry in entries:
+            if not entry.name.endswith(".json") or entry.name == "status.json":
+                continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                if st.st_mtime < now - SANDBOX_DAYS * 86400 or st.st_size > SANDBOX_RESULT_MAX:
+                    continue
+                with K.confined_open(d, entry.path) as f:
+                    run = json.load(f)
+                carried = public_addresses(run.get("iocs", {}).get("static_remote_ips"))
+                contacted = public_addresses(run.get("network_summary", {}).get("remote_ips"))
+            except (OSError, ValueError, AttributeError, RecursionError):
+                continue
+            if len(contacted) > SCAN_ADDRESSES:
+                contacted = set()
+            for kind, ips in (("carried", carried), ("contacted", contacted)):
+                for ip in ips:
+                    out[kind][ip] = out[kind].get(ip, 0) + 1
+    return out
+
+
+def cmd_sandbox_addresses(a) -> int:
+    found = sandbox_addresses(a.dirs, time.time())
+    out = os.path.abspath(a.out)
+    with K.confined_open(os.path.dirname(out), out, "w") as f:
+        json.dump(found, f)
+    print(json.dumps({"sandbox_addresses": {k: len(v) for k, v in found.items()}}))
+    return 0
 
 
 def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], dict]:
@@ -2652,29 +2709,17 @@ def cmd_candidates(a) -> int:
         ip = download_server(str(b["key"]))
         if ip and lookupable_ip(ip, own):
             servers[ip] = servers.get(ip, 0) + b["doc_count"] * 50
-    # What a detonated sample carries in its strings, and what it tried to reach
-    # (much of that is the guest system's own traffic, so it waits at the back).
-    for field, weight in SANDBOX_ADDRESSES:
-        try:
-            runs = es.req(
-                "POST",
-                "/sandbox-analysis-v1/_search",
-                {
-                    "size": 0,
-                    "query": {"range": {"@timestamp": {"gte": "now-30d"}}},
-                    "aggs": {"v": {"terms": {"field": field, "size": a.urls}}},
-                },
-            )
-        except urllib.error.HTTPError as e:
-            if e.code not in (403, 404):
-                raise
-            # Without the read grant the other candidates are still written.
-            print(f"sandbox results not readable ({e.code}), skipped", file=sys.stderr)
-            break
-        for b in runs.get("aggregations", {}).get("v", {}).get("buckets", []):
-            ip = str(b["key"])
+    # What detonated samples carry or tried to reach, as `sandbox-addresses`
+    # wrote it: this job never sees a result document.
+    try:
+        with K.confined_open(a.root, os.path.join(a.root, SANDBOX_FILE)) as f:
+            runs = json.load(f)
+    except (OSError, ValueError):
+        runs = {}
+    for kind, weight in SANDBOX_ADDRESSES:
+        for ip, n in runs.get(kind, {}).items():
             if lookupable_ip(ip, own):
-                servers[ip] = max(servers.get(ip, 0), b["doc_count"] * weight)
+                servers[ip] = max(servers.get(ip, 0), n * weight)
     # The queue keeps the last priority given for an address: one that is also a
     # busy source keeps the higher figure.
     best: dict[str, int] = {}
@@ -2848,6 +2893,9 @@ def main(argv=None) -> int:
     c.add_argument("--domains", type=int, default=150)
     c.add_argument("--urls", type=int, default=2000, help="captured download URLs read for servers")
     c.add_argument("--rare", type=int, default=200, help="quiet addresses per run; 0: none")
+    sa = sub.add_parser("sandbox-addresses")
+    sa.add_argument("--out", required=True)
+    sa.add_argument("dirs", nargs="+", help="sandbox result directories")
     lk = sub.add_parser("lookup")
     lk.add_argument("--root", required=True)
     lk.add_argument("--candidates", default="")
@@ -2868,6 +2916,7 @@ def main(argv=None) -> int:
             "validate": cmd_validate,
             "fetch": cmd_fetch,
             "candidates": cmd_candidates,
+            "sandbox-addresses": cmd_sandbox_addresses,
             "lookup": cmd_lookup,
             "load": cmd_load,
         }[a.cmd](a)
