@@ -1097,3 +1097,23 @@ def test_a_failed_allowance_request_reports_nothing_of_its_url(capsys):
         assert urf.daily_limit(db, "virustotal", clock.t) == (10, "assumed")
         out = capsys.readouterr()
         assert "VT-KEY" not in out.out + out.err + "".join(db.iterdump())
+
+
+def test_the_listed_networks_load_as_rows_of_their_own_kind(monkeypatch):
+    """APIARY#4541: a network (ASN) had no reputation at all."""
+    lines = [
+        json.dumps({"asn": 64500 + i, "rir": "arin", "cc": "US", "asname": f"NET-{i}"})
+        for i in range(60)
+    ]
+    lines += [json.dumps({"type": "metadata", "copyright": "x"}), "not json", '{"asn":"9"}']
+    body = "\n".join(lines).encode()
+    monkeypatch.setattr(urf, "http_feed", lambda *a, **k: urf.Resp(200, {}, body))
+    with tempfile.TemporaryDirectory() as d:
+        version = urf.fetch_feed(d, "spamhaus-asndrop", set(), "")
+        rows = json.loads(Path(d, "upstream", "spamhaus-asndrop", version, "iocs.json").read_text())
+    assert len(rows) == 60
+    assert {r["type"] for r in rows} == {"asn"}
+    first = next(r for r in rows if r["value"] == "64500")
+    assert first["verdict"] == "malicious"
+    assert first["threat"] == "network on Spamhaus ASN-DROP: NET-0"
+    assert first["tags"] == ["arin", "US"]
