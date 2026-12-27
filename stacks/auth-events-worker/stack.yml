@@ -15,7 +15,7 @@
 #   the bind of /var/dockge/stacks/auth-events-worker-secrets.
 services:
   auth-events-worker:
-    image: ghcr.io/xore-inc/honeypot-auth-events-worker@sha256:9bf1ca64fd28ed73eb7b91dec4cefc6496401ee97fd96375a863909555cd8cc3
+    image: ghcr.io/xore-inc/honeypot-auth-events-worker@sha256:4611c69ca4728ae5b7ef9e45ea20f478b9cb1d12fdfaba2346f170e34cba83b8
     environment:
       ES_HOST: https://elasticsearch:9200
       ES_USERNAME: apiary-auth-events
