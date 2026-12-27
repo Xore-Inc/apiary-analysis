@@ -1980,10 +1980,13 @@ def save_cursor(candidates_path: str) -> None:
     os.replace(path + ".tmp", path)
 
 
-# Added to the priority of an indicator whose outdated answer was a warning, so
-# it is looked up again before anything else (APIARY#4541). Above any event
-# count and any timestamp.
+# An indicator whose outdated answer was a warning is queued with this plus the
+# time it was last seen, so it can be told apart and taken in that order
+# (APIARY#4541). Above any event count and any timestamp. Such warnings are
+# looked up before anything else, but together they take at most this share of a
+# service's budget.
 WARNED = 1e12
+WARNED_SHARE = 3
 
 
 def priority_for(spec: dict, candidate: dict, ts: float) -> float:
@@ -2018,11 +2021,13 @@ def enqueue(
             ).fetchone()
             if hit and hit[0] > ts:
                 continue
-            warned = WARNED if hit and hit[1] in ("malicious", "suspicious") else 0
+            priority = priority_for(spec, c, ts)
+            if hit and hit[1] in ("malicious", "suspicious"):
+                priority = WARNED + float(c.get("last_seen") or ts)
             db.execute(
                 "INSERT INTO queue(source, indicator, itype, priority, queued_at, next_try) VALUES(?,?,?,?,?,0) "
                 "ON CONFLICT(source, indicator) DO UPDATE SET priority=excluded.priority",
-                (name, v, t, priority_for(spec, c, ts) + warned, ts),
+                (name, v, t, priority, ts),
             )
             n += 1
     # Expiry only drops the request. It never writes a verdict. The number
@@ -2161,16 +2166,49 @@ def do_lookup(
     return "retry", None, r
 
 
-_PICK = "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
+_PICK = (
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority<1e12 ORDER BY "
+)
+WARNED_FIRST = (
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority>=1e12 ORDER BY priority DESC LIMIT 1"
+)
 BUSIEST_FIRST = _PICK + "priority DESC, queued_at ASC LIMIT 1"
 OLDEST_FIRST = _PICK + "queued_at ASC, priority DESC LIMIT 1"
-# priority is the first sighting here; what another source already found is last,
-# an outdated warning of this source first.
+# priority is the first sighting here; what another source already found is last.
 NEWEST_UNKNOWN_FIRST = (
-    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
-    "priority >= 1e12 DESC, EXISTS(SELECT 1 FROM cache c WHERE c.indicator=queue.indicator AND c.source<>queue.source "
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority<1e12 ORDER BY "
+    "EXISTS(SELECT 1 FROM cache c WHERE c.indicator=queue.indicator AND c.source<>queue.source "
     "AND c.found=1), priority DESC, queued_at DESC LIMIT 1"
 )
+
+
+def warned_allowed(db, name: str, ts: float) -> bool:
+    """Whether outdated warnings may still take a lookup of this service: they
+    have used less than their share of its window's (and day's) budget."""
+    spec, counter = PROVIDERS[name], f"{name}:warned"
+    if used(db, counter, spec["window"], ts) >= daily_limit(db, name, ts)[0] // WARNED_SHARE:
+        return False
+    cap = spec.get("day_cap")
+    return not cap or used(db, counter, "day", ts) < max(1, cap // WARNED_SHARE)
+
+
+def next_queued(db, name: str, order: str, ts: float) -> tuple[tuple | None, bool]:
+    """The next entry of `name` and whether it is an outdated warning: those
+    first while their share lasts, except in the slot of the longest waiting,
+    which takes one only when nothing else waits."""
+    allowed = warned_allowed(db, name, ts)
+    if allowed and order != OLDEST_FIRST:
+        row = db.execute(WARNED_FIRST, (name, ts)).fetchone()
+        if row:
+            return row, True
+    row = db.execute(order, (name, ts)).fetchone()
+    if row or not allowed:
+        return row, False
+    row = db.execute(WARNED_FIRST, (name, ts)).fetchone()
+    return row, bool(row)
 
 
 def lookup_pass(
@@ -2257,12 +2295,12 @@ def lookup_pass(
             order = OLDEST_FIRST if waiting else BUSIEST_FIRST
             if spec.get("newest_first"):
                 order = NEWEST_UNKNOWN_FIRST
-            row = db.execute(order, (name, ts)).fetchone()
+            row, warned = next_queued(db, name, order, ts)
             if not row:
                 continue
             due = next_ok[name]
             if due <= ts:
-                pick = (name, row, waiting)
+                pick = (name, row, waiting and not warned, warned)
                 break
             wait = due if wait is None else min(wait, due)
         if not pick:
@@ -2270,7 +2308,7 @@ def lookup_pass(
                 break
             sleep(max(0.0, wait - ts))
             continue
-        name, (value, itype, _), waiting = pick
+        name, (value, itype, _), waiting, warned = pick
         spec = PROVIDERS[name]
         hit = db.execute(
             "SELECT expires_at FROM cache WHERE source=? AND indicator=?", (name, value)
@@ -2282,6 +2320,8 @@ def lookup_pass(
         outcome, doc, resp = do_lookup(db, name, itype, value, active[name], ts, own, domains)
         if waiting and outcome != "skip":
             bump(db, f"{name}:waiting", ts)
+        if warned and outcome != "skip":
+            bump(db, f"{name}:warned", ts)
         next_ok[name] = clock() + spec["interval"]
         if resp is not None:
             ri = rate_info(resp.headers)
@@ -2495,6 +2535,15 @@ EVENT_INDICES = (
 )
 
 
+LAST_SEEN = {"last": {"max": {"field": "@timestamp"}}}
+
+
+def last_seen(bucket: dict) -> dict:
+    """The candidate field saying when a bucket's value was seen last."""
+    ms = (bucket.get("last") or {}).get("value")
+    return {"last_seen": ms / 1000} if ms else {}
+
+
 def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], dict]:
     """One page of every address seen in a closed time slice, so an address too
     quiet for the busiest list is still queued once. Returns the page's buckets
@@ -2524,7 +2573,7 @@ def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], 
                     "must_not": [{"term": {"honeypot.internal_probe": True}}],
                 }
             },
-            "aggs": {"v": {"composite": composite}},
+            "aggs": {"v": {"composite": composite, "aggs": LAST_SEEN}},
         },
     )
     page = res["aggregations"]["v"]
@@ -2547,7 +2596,10 @@ def cmd_candidates(a) -> int:
     ips = es.req(
         "POST",
         f"/{EVENT_INDICES}/_search",
-        {**base, "aggs": {"v": {"terms": {"field": "source.ip", "size": a.ips}}}},
+        {
+            **base,
+            "aggs": {"v": {"terms": {"field": "source.ip", "size": a.ips}, "aggs": LAST_SEEN}},
+        },
     )
     hashes = es.req(
         "POST",
@@ -2558,7 +2610,7 @@ def cmd_candidates(a) -> int:
             "aggs": {
                 "v": {
                     "terms": {"field": "file.hash.sha256", "size": a.hashes},
-                    "aggs": {"first": {"min": {"field": "@timestamp"}}},
+                    "aggs": {"first": {"min": {"field": "@timestamp"}}, **LAST_SEEN},
                 }
             },
         },
@@ -2576,7 +2628,9 @@ def cmd_candidates(a) -> int:
                     ]
                 }
             },
-            "aggs": {"v": {"terms": {"field": "honeypot.query", "size": a.domains}}},
+            "aggs": {
+                "v": {"terms": {"field": "honeypot.query", "size": a.domains}, "aggs": LAST_SEEN}
+            },
         },
     )
     rare, cursor = (
@@ -2590,10 +2644,12 @@ def cmd_candidates(a) -> int:
     for b in rare:
         ip = str(b["key"]["ip"])
         if lookupable_ip(ip, own):
-            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"]})
+            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"], **last_seen(b)})
     for b in ips["aggregations"]["v"]["buckets"]:
         if lookupable_ip(str(b["key"]), own):
-            cands.append({"type": "ip", "value": str(b["key"]), "priority": b["doc_count"]})
+            cands.append(
+                {"type": "ip", "value": str(b["key"]), "priority": b["doc_count"], **last_seen(b)}
+            )
     for b in hashes["aggregations"]["v"]["buckets"]:
         v = str(b["key"]).lower()
         if SHA256.match(v):
@@ -2604,12 +2660,13 @@ def cmd_candidates(a) -> int:
                     "value": v,
                     "priority": b["doc_count"] * 50,  # a captured payload outranks a scanner
                     **({"first_seen": first / 1000} if first else {}),
+                    **last_seen(b),
                 }
             )
     for b in dom.get("aggregations", {}).get("v", {}).get("buckets", []):
         v = str(b["key"]).lower().strip(".")
         if lookupable_domain(v, domains):
-            cands.append({"type": "domain", "value": v, "priority": b["doc_count"]})
+            cands.append({"type": "domain", "value": v, "priority": b["doc_count"], **last_seen(b)})
     out = {"generated_at": now_s(), "candidates": cands}
     if cursor:
         out["rare_cursor"] = cursor
