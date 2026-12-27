@@ -2489,6 +2489,7 @@ EVENT_INDICES = (
 
 
 DOWNLOAD_SCHEMES = ("http", "https", "ftp", "tftp")
+DOWNLOAD_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_download.failed")
 
 
 def download_server(url: str) -> str | None:
@@ -2596,6 +2597,10 @@ def cmd_candidates(a) -> int:
                 "bool": {
                     "filter": [
                         {"range": {"@timestamp": {"gte": "now-7d"}}},
+                        # Downloads only: other decoys write the address they
+                        # were asked for into the same field.
+                        {"term": {"event.sensor": "cowrie"}},
+                        {"terms": {"honeypot.eventid": list(DOWNLOAD_EVENTS)}},
                         {"exists": {"field": "honeypot.url"}},
                     ],
                     "must_not": [{"term": {"honeypot.internal_probe": True}}],

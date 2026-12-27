@@ -1118,6 +1118,8 @@ def test_the_server_a_download_address_names_is_looked_up():
                 ("http://[broken", 1),
                 ("/just/a/path", 9),
             ]
+            if aggs["terms"]["field"] == "honeypot.url":
+                asked.append(body["query"]["bool"]["filter"])
             buckets = [{"key": u, "doc_count": n} for u, n in urls]
             return {
                 "aggregations": {
@@ -1125,6 +1127,7 @@ def test_the_server_a_download_address_names_is_looked_up():
                 }
             }
 
+    asked: list = []
     old = urf.K.es_from_env, os.environ.get("APIARY_OWN_IPS")
     urf.K.es_from_env = lambda: Es([])
     os.environ["APIARY_OWN_IPS"] = "8.8.4.77"
@@ -1143,3 +1146,14 @@ def test_the_server_a_download_address_names_is_looked_up():
         {"type": "ip", "value": "8.8.4.9", "priority": 250},
         {"type": "ip", "value": "2001:4860:4860::8888", "priority": 50},
     ]
+    # Downloads only: other decoys write the address they were asked for into
+    # the same field.
+    assert {"term": {"event.sensor": "cowrie"}} in asked[0]
+    assert {
+        "terms": {
+            "honeypot.eventid": [
+                "cowrie.session.file_download",
+                "cowrie.session.file_download.failed",
+            ]
+        }
+    } in asked[0]
