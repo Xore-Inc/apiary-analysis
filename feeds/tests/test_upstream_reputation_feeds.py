@@ -11,6 +11,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -1182,6 +1183,11 @@ def test_only_addresses_leave_the_sandbox_results_and_a_scan_leaves_no_targets()
         _run_file(runs, "status.json", ["8.8.4.23"])
         _run_file(runs, "old.json", ["8.8.4.24"])
         os.utime(runs / "old.json", (0, 0))
+        at = int(time.time()) - 3600
+        for name in ("a.json", "scan.json"):
+            os.utime(runs / name, (at, at))
+        # A result with an empty part still gives the other one.
+        (runs / "half.json").write_text('{"iocs": null, "network_summary": {"remote_ips": []}}')
         (runs / "broken.json").write_text("{")
         (runs / "list.json").write_text("[1]")
         Path(d, "outside").write_text('{"iocs": {"static_remote_ips": ["8.8.4.25"]}}')
@@ -1189,8 +1195,8 @@ def test_only_addresses_leave_the_sandbox_results_and_a_scan_leaves_no_targets()
         out = os.path.join(d, "sandbox-addresses.json")
         assert urf.main(["sandbox-addresses", "--out", out, str(runs), d + "/missing"]) == 0
         assert json.loads(Path(out).read_text()) == {
-            "carried": {"8.8.4.20": 1, "8.8.4.22": 1},
-            "contacted": {"8.8.4.20": 1, "8.8.4.21": 1},
+            "carried": {"8.8.4.20": [1, at], "8.8.4.22": [1, at]},
+            "contacted": {"8.8.4.20": [1, at], "8.8.4.21": [1, at]},
         }
 
 
@@ -1213,13 +1219,20 @@ def test_candidates_takes_the_sandbox_addresses_from_that_file(monkeypatch):
         Path(d, "sandbox-addresses.json").write_text(
             json.dumps(
                 {
-                    "carried": {"8.8.4.20": 2, "8.8.4.77": 1},
-                    "contacted": {"8.8.4.21": 3, "8.8.4.20": 1, "10.0.0.1": 9},
+                    "carried": {"8.8.4.20": [2, 500], "8.8.4.77": [1, 500]},
+                    "contacted": {
+                        "8.8.4.21": [3, 700],
+                        "8.8.4.20": [1, 900],
+                        "10.0.0.1": [9, 900],
+                    },
                 }
             )
         )
         out = os.path.join(d, "candidates.json")
         assert urf.main(["candidates", "--root", d, "--out", out]) == 0
-        got = [(c["value"], c["priority"]) for c in json.loads(Path(out).read_text())["candidates"]]
-    # The queue keeps the last priority it is given: it must be the highest.
-    assert got == [("8.8.4.21", 900), ("8.8.4.20", 100), ("8.8.4.21", 900)]
+        got = [
+            (c["value"], c["priority"], c.get("last_seen"))
+            for c in json.loads(Path(out).read_text())["candidates"]
+        ]
+    # The queue keeps the last entry it is given: it must be the highest and latest.
+    assert got == [("8.8.4.21", 900, None), ("8.8.4.20", 100, 900), ("8.8.4.21", 900, 700)]

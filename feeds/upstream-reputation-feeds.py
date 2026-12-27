@@ -2524,10 +2524,11 @@ def public_addresses(values) -> set[str]:
     return {str(v).strip() for v in values if lookupable_ip(str(v), set())}
 
 
-def sandbox_addresses(dirs: list[str], now: float) -> dict[str, dict[str, int]]:
+def sandbox_addresses(dirs: list[str], now: float) -> dict[str, dict[str, list]]:
     """The public addresses the sandbox result files of the last days name, with
-    the number of runs naming each. Only addresses leave this function."""
-    out: dict[str, dict[str, int]] = {kind: {} for kind, _ in SANDBOX_ADDRESSES}
+    the number of runs naming each and the newest of those files' times. Only
+    addresses and these two figures leave this function."""
+    out: dict[str, dict[str, list]] = {kind: {} for kind, _ in SANDBOX_ADDRESSES}
     for d in dirs:
         try:
             entries = sorted(os.scandir(d), key=lambda x: x.name)
@@ -2545,15 +2546,16 @@ def sandbox_addresses(dirs: list[str], now: float) -> dict[str, dict[str, int]]:
                     continue
                 with K.confined_open(d, entry.path) as f:
                     run = json.load(f)
-                carried = public_addresses(run.get("iocs", {}).get("static_remote_ips"))
-                contacted = public_addresses(run.get("network_summary", {}).get("remote_ips"))
+                carried = public_addresses((run.get("iocs") or {}).get("static_remote_ips"))
+                contacted = public_addresses((run.get("network_summary") or {}).get("remote_ips"))
             except (OSError, ValueError, AttributeError, RecursionError):
                 continue
             if len(contacted) > SCAN_ADDRESSES:
                 contacted = set()
             for kind, ips in (("carried", carried), ("contacted", contacted)):
                 for ip in ips:
-                    out[kind][ip] = out[kind].get(ip, 0) + 1
+                    n, seen = out[kind].get(ip, (0, 0))
+                    out[kind][ip] = [n + 1, max(seen, int(st.st_mtime))]
     return out
 
 
@@ -2668,7 +2670,12 @@ def cmd_candidates(a) -> int:
                     "must_not": [{"term": {"honeypot.internal_probe": True}}],
                 }
             },
-            "aggs": {"v": {"terms": {"field": "honeypot.url", "size": a.urls}}},
+            "aggs": {
+                "v": {
+                    "terms": {"field": "honeypot.url", "size": a.urls},
+                    "aggs": {"last": {"max": {"field": "@timestamp"}}},
+                }
+            },
         },
     )
     rare, cursor = (
@@ -2705,10 +2712,12 @@ def cmd_candidates(a) -> int:
     # The servers downloads are fetched from (APIARY#4541): few, and worth more
     # than a scanner, like a captured payload. Last, so their priority holds.
     servers: dict[str, int] = {}
+    seen: dict[str, float] = {}  # when each of them was named last
     for b in urls.get("aggregations", {}).get("v", {}).get("buckets", []):
         ip = download_server(str(b["key"]))
         if ip and lookupable_ip(ip, own):
             servers[ip] = servers.get(ip, 0) + b["doc_count"] * 50
+            seen[ip] = max(seen.get(ip, 0), ((b.get("last") or {}).get("value") or 0) / 1000)
     # What detonated samples carry or tried to reach, as `sandbox-addresses`
     # wrote it: this job never sees a result document.
     try:
@@ -2717,19 +2726,20 @@ def cmd_candidates(a) -> int:
     except (OSError, ValueError):
         runs = {}
     for kind, weight in SANDBOX_ADDRESSES:
-        for ip, n in runs.get(kind, {}).items():
+        for ip, (n, at) in runs.get(kind, {}).items():
             if lookupable_ip(ip, own):
                 servers[ip] = max(servers.get(ip, 0), n * weight)
-    # The queue keeps the last priority given for an address: one that is also a
-    # busy source keeps the higher figure.
+                seen[ip] = max(seen.get(ip, 0), at)
+    # The queue keeps the last entry given for an address: one that is also a
+    # source keeps the higher priority and the later time.
     best: dict[str, int] = {}
     for c in cands:
         if c["type"] == "ip":
             best[c["value"]] = max(best.get(c["value"], 0), c["priority"])
-    cands += [
-        {"type": "ip", "value": ip, "priority": max(p, best.get(ip, 0))}
-        for ip, p in servers.items()
-    ]
+            seen[c["value"]] = max(seen.get(c["value"], 0), c.get("last_seen", 0))
+    for ip, p in servers.items():
+        last = {"last_seen": seen[ip]} if seen.get(ip) else {}
+        cands.append({"type": "ip", "value": ip, "priority": max(p, best.get(ip, 0)), **last})
     out = {"generated_at": now_s(), "candidates": cands}
     if cursor:
         out["rare_cursor"] = cursor
