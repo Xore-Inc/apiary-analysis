@@ -2675,7 +2675,16 @@ def cmd_candidates(a) -> int:
             ip = str(b["key"])
             if lookupable_ip(ip, own):
                 servers[ip] = max(servers.get(ip, 0), b["doc_count"] * weight)
-    cands += [{"type": "ip", "value": ip, "priority": p} for ip, p in servers.items()]
+    # The queue keeps the last priority given for an address: one that is also a
+    # busy source keeps the higher figure.
+    best: dict[str, int] = {}
+    for c in cands:
+        if c["type"] == "ip":
+            best[c["value"]] = max(best.get(c["value"], 0), c["priority"])
+    cands += [
+        {"type": "ip", "value": ip, "priority": max(p, best.get(ip, 0))}
+        for ip, p in servers.items()
+    ]
     out = {"generated_at": now_s(), "candidates": cands}
     if cursor:
         out["rare_cursor"] = cursor

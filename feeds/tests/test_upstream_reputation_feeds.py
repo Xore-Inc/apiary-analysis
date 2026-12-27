@@ -1184,13 +1184,20 @@ def test_the_addresses_a_sandbox_run_names_are_looked_up_and_a_refusal_is_not_fa
                 return {"aggregations": {"v": {"buckets": buckets}}}
             if "composite" in aggs:
                 return super().req(method, path, body)
-            return {"aggregations": {"v": {"buckets": []}}}
+            # One of them is also the busiest source.
+            busy = [{"key": "8.8.4.21", "doc_count": 900}]
+            return {
+                "aggregations": {
+                    "v": {"buckets": busy if aggs["terms"]["field"] == "source.ip" else []}
+                }
+            }
 
     old = urf.K.es_from_env
     try:
+        # The queue keeps the last priority it is given: it must be the highest.
         for refuse, want in (
-            (False, [("8.8.4.20", 100), ("8.8.4.21", 3)]),
-            (True, []),
+            (False, [("8.8.4.21", 900), ("8.8.4.20", 100), ("8.8.4.21", 900)]),
+            (True, [("8.8.4.21", 900)]),
         ):
             es = Es([])
             es.refuse = refuse
