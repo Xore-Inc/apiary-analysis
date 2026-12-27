@@ -124,10 +124,47 @@ def zip_archives(data: bytes) -> list[tuple[int, int]]:
     return out
 
 
-def zip_local_runs(data: bytes, skip: list[tuple[int, int]]) -> list[tuple[int, int, list[dict]]]:
+def _local_header_step(data: bytes, cur: int) -> tuple[dict, int] | None:
+    """Parse one ZIP local file header at ``cur``; return (entry, next_offset) or None."""
+    if cur + 30 > len(data) or data[cur : cur + 4] != b"PK\x03\x04":
+        return None
+    flags, _method = _u16(data, cur + 6), _u16(data, cur + 8)
+    csize, usize = _u32(data, cur + 18), _u32(data, cur + 22)
+    nlen, xlen = _u16(data, cur + 26), _u16(data, cur + 28)
+    end = cur + 30 + nlen + xlen + csize
+    if flags & 0x8 or nlen == 0 or end > len(data):
+        return None  # sizes in a data descriptor (or nonsense): stop the walk here
+    name = data[cur + 30 : cur + 30 + nlen].decode("utf-8", "replace")
+    return (
+        {
+            "name": name[:200],
+            "size": usize,
+            "compressed": csize,
+            "encrypted": bool(flags & 0x1),
+        },
+        end,
+    )
+
+
+def _local_header_end(data: bytes, cur: int) -> int | None:
+    """End offset of a valid ZIP local file header + payload at ``cur``, or None."""
+    if cur + 30 > len(data) or data[cur : cur + 4] != b"PK\x03\x04":
+        return None
+    flags = _u16(data, cur + 6)
+    csize = _u32(data, cur + 18)
+    nlen, xlen = _u16(data, cur + 26), _u16(data, cur + 28)
+    end = cur + 30 + nlen + xlen + csize
+    if flags & 0x8 or nlen == 0 or end > len(data):
+        return None
+    return end
+
+
+def zip_local_runs(
+    data: bytes, skip: list[tuple[int, int]]
+) -> list[tuple[int, int, list[dict], str | None]]:
     """ZIP archives without an end-of-central-directory record (truncated, or
     written that way on purpose, as WannaCry's resource archive is): a run of
-    consecutive local file headers. Returns (start, size, entries)."""
+    consecutive local file headers. Returns (start, size, entries, stop_reason)."""
     out = []
     pos = data.find(b"PK\x03\x04")
     while pos != -1:
@@ -135,28 +172,22 @@ def zip_local_runs(data: bytes, skip: list[tuple[int, int]]) -> list[tuple[int, 
             pos = data.find(b"PK\x03\x04", pos + 4)
             continue
         start, entries, cur = pos, [], pos
-        while (
-            cur + 30 <= len(data)
-            and data[cur : cur + 4] == b"PK\x03\x04"
-            and len(entries) < MAX_ARCHIVE_ENTRIES
-        ):
-            flags, _method = _u16(data, cur + 6), _u16(data, cur + 8)
-            csize, usize = _u32(data, cur + 18), _u32(data, cur + 22)
-            nlen, xlen = _u16(data, cur + 26), _u16(data, cur + 28)
-            name = data[cur + 30 : cur + 30 + nlen].decode("utf-8", "replace")
-            if flags & 0x8 or nlen == 0 or cur + 30 + nlen + xlen + csize > len(data):
-                break  # sizes in a data descriptor (or nonsense): stop the walk here
-            entries.append(
-                {
-                    "name": name[:200],
-                    "size": usize,
-                    "compressed": csize,
-                    "encrypted": bool(flags & 0x1),
-                }
-            )
-            cur += 30 + nlen + xlen + csize
+        while len(entries) < MAX_ARCHIVE_ENTRIES:
+            parsed = _local_header_step(data, cur)
+            if parsed is None:
+                break
+            entry, cur = parsed
+            entries.append(entry)
+        stop_reason: str | None = None
+        if len(entries) == MAX_ARCHIVE_ENTRIES:
+            nxt = _local_header_end(data, cur)
+            if nxt is not None:
+                stop_reason = "entry_limit"
+                cur = nxt
+                while (nxt := _local_header_end(data, cur)) is not None:
+                    cur = nxt
         if len(entries) >= 2 and cur - start >= MIN_CHILD_BYTES:
-            out.append((start, cur - start, entries))
+            out.append((start, cur - start, entries, stop_reason))
             pos = data.find(b"PK\x03\x04", cur)
         else:
             pos = data.find(b"PK\x03\x04", pos + 4)
@@ -203,14 +234,20 @@ def carve(
     for start, size in complete:
         if start > 0:
             found.append((start, size, "zip"))
-    for start, size, entries in zip_local_runs(data, [(s, s + n) for s, n in complete]):
+    for start, size, entries, stop_reason in zip_local_runs(
+        data, [(s, s + n) for s, n in complete]
+    ):
         if start > 0:
             found.append((start, size, "zip"))
-            listings[start] = {
+            listing: dict = {
                 "entries": entries,
-                "entries_total": len(entries),
+                "entries_total": None if stop_reason else len(entries),
                 "listed_from": "local headers",
+                "truncated": stop_reason is not None,
             }
+            if stop_reason:
+                listing["stop_reason"] = stop_reason
+            listings[start] = listing
     found.sort()
     children, total, skipped, covered = [], 0, {}, []
     for off, size, kind in found:

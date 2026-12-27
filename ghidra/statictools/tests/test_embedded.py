@@ -134,6 +134,76 @@ def test_zip_without_central_directory():
     )
 
 
+def local_zip_member(name: str, payload: bytes = b"x" * 512) -> bytes:
+    """A minimal synthetic ZIP local file header followed by stored payload bytes."""
+    name_bytes = name.encode("utf-8")
+    header = struct.pack(
+        "<4sHHHHHIIIHH",
+        b"PK\x03\x04",
+        20,  # version needed
+        0,  # flags (no data descriptor)
+        0,  # method (stored)
+        0,  # mod time
+        0,  # mod date
+        0,  # crc32 (unused by local-header walker)
+        len(payload),  # compressed size
+        len(payload),  # uncompressed size
+        len(name_bytes),
+        0,  # extra length
+    )
+    return header + name_bytes + payload
+
+
+def test_zip_local_header_limit():
+    for count in (199, 200):
+        run = b"".join(local_zip_member(f"m{i:03d}.bin") for i in range(count))
+        r = embedded.carve(pe(4096) + run + bytes(64))
+        z = [c for c in r["children"] if c["kind"] == "zip"]
+        arch = z[0]["archive"] if z else {}
+        check(
+            len(z) == 1
+            and z[0]["size"] == len(run)
+            and len(arch.get("entries", [])) == count
+            and arch.get("entries_total") == count
+            and arch.get("listed_from") == "local headers"
+            and arch.get("truncated") is False
+            and "stop_reason" not in arch,
+            f"a {count}-member local-header ZIP is complete (not cut off)",
+        )
+
+    for count in (201, 202):
+        run = b"".join(local_zip_member(f"m{i:03d}.bin") for i in range(count))
+        r = embedded.carve(pe(4096) + run + bytes(64))
+        z = [c for c in r["children"] if c["kind"] == "zip"]
+        arch = z[0]["archive"] if z else {}
+        check(
+            len(z) == 1
+            and z[0]["size"] == len(run)
+            and len(arch.get("entries", [])) == embedded.MAX_ARCHIVE_ENTRIES
+            and arch.get("entries_total") is None
+            and arch.get("listed_from") == "local headers"
+            and arch.get("truncated") is True
+            and arch.get("stop_reason") == "entry_limit",
+            f"a {count}-member local-header ZIP stops at {embedded.MAX_ARCHIVE_ENTRIES} with unknown total and no second archive",
+        )
+
+    # A genuinely separate local-header archive after a cut-off run is still found.
+    cut_run = b"".join(local_zip_member(f"a{i:03d}.bin") for i in range(202))
+    second_run = b"".join(local_zip_member(f"b{i}.bin", b"B" * 400) for i in range(3))
+    r = embedded.carve(pe(4096) + cut_run + bytes(64) + second_run + bytes(64))
+    z = [c for c in r["children"] if c["kind"] == "zip"]
+    check(
+        len(z) == 2
+        and z[0]["archive"].get("entries_total") is None
+        and z[0]["archive"].get("stop_reason") == "entry_limit"
+        and [e["name"] for e in z[1]["archive"].get("entries", [])]
+        == ["b0.bin", "b1.bin", "b2.bin"]
+        and z[1]["archive"].get("entries_total") == 3
+        and z[1]["archive"].get("truncated") is False,
+        "a separate local-header archive after a cut-off archive is still carved",
+    )
+
+
 def test_bounds_and_garbage():
     fake = b"MZ" + b"\x00" * 0x3A + struct.pack("<I", 0x7FFFFFFF) + bytes(200)
     check(
@@ -157,6 +227,7 @@ if __name__ == "__main__":
     test_elf_and_labels()
     test_zip_listed_not_extracted()
     test_zip_without_central_directory()
+    test_zip_local_header_limit()
     test_bounds_and_garbage()
     if fails:
         print(f"\n{len(fails)} failure(s)")
