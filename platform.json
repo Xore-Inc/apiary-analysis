@@ -19,7 +19,7 @@
    ]
   },
   {
-   "digest": "sha256:9bf1ca64fd28ed73eb7b91dec4cefc6496401ee97fd96375a863909555cd8cc3",
+   "digest": "sha256:6a9900724061fbb4c0a9d3fe460ba41650efe6bf66467f13f065c160ef5700ef",
    "name": "ghcr.io/xore-inc/honeypot-auth-events-worker",
    "stacks": [
     "auth-events-worker"
