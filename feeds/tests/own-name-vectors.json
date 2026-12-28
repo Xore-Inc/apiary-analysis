@@ -1,0 +1,105 @@
+{
+  "about": "Names that say one of our own names or addresses, and names that do not. Invented values. The same file is read by apiary-analysis (feeds/upstream-reputation-feeds.py) and apiary-backend (run_exports/handoff.rs).",
+  "own_addresses": [
+    "192.0.2.17",
+    "198.51.100.0/24",
+    "2001:db8:aaaa:1::/64"
+  ],
+  "own_domains": [
+    "decoy.example"
+  ],
+  "names": [
+    {
+      "name": "decoy.example",
+      "ours": true
+    },
+    {
+      "name": "www.decoy.example",
+      "ours": true
+    },
+    {
+      "name": "decoy.example.attacker.org",
+      "ours": true
+    },
+    {
+      "name": "a.decoy.example.b.org",
+      "ours": true
+    },
+    {
+      "name": "xdecoy.example",
+      "ours": false
+    },
+    {
+      "name": "decoy-example.org",
+      "ours": false
+    },
+    {
+      "name": "192.0.2.17.nip.io",
+      "ours": true
+    },
+    {
+      "name": "192-0-2-17.sslip.io",
+      "ours": true
+    },
+    {
+      "name": "17.2.0.192.rev.attacker.org",
+      "ours": true
+    },
+    {
+      "name": "host17-2-0-192.isp.org",
+      "ours": true
+    },
+    {
+      "name": "c0000211.attacker.org",
+      "ours": true
+    },
+    {
+      "name": "ip192-0-2-17.isp.org",
+      "ours": true
+    },
+    {
+      "name": "192.0.2.18.nip.io",
+      "ours": false
+    },
+    {
+      "name": "192-0-2.isp.org",
+      "ours": false
+    },
+    {
+      "name": "1.2.3.4.nip.io",
+      "ours": false
+    },
+    {
+      "name": "deadbeef.attacker.org",
+      "ours": false
+    },
+    {
+      "name": "198-51-100-9.isp.org",
+      "ours": true
+    },
+    {
+      "name": "198-51-101-9.isp.org",
+      "ours": false
+    },
+    {
+      "name": "2001-db8-aaaa-1--5.sslip.io",
+      "ours": true
+    },
+    {
+      "name": "2001-db8-aaaa-2--5.sslip.io",
+      "ours": false
+    },
+    {
+      "name": "64-ff9b--c000-211.sslip.io",
+      "ours": true
+    },
+    {
+      "name": "mail.attacker.org",
+      "ours": false
+    },
+    {
+      "name": "s3.eu-central-1.cloud.org",
+      "ours": false
+    }
+  ]
+}
