@@ -21,9 +21,9 @@ sudo cat /var/dockge/stacks/auth-events-worker-secrets/client-secret | docker se
 The worker reads failed sign-ins in time windows, oldest first. A window is
 confirmed when Keycloak's answer holds all of it and Elasticsearch has
 acknowledged every event; only then does `last_time_ms` in
-`auth-events-worker-state/_doc/checkpoint` move to its end. Every cycle reads
+`auth-events-worker-state/_doc/checkpoint` move to its end. Every poll reads
 the ten minutes before it again (`AUTH_EVENTS_OVERLAP_SECONDS`) for events that
-appear late. The event id is the document id, so nothing is stored twice.
+appear late, once, also when it takes several cycles. The event id is the document id, so nothing is stored twice.
 
 `auth-events-worker-state/_doc/progress` holds totals since the worker started:
 

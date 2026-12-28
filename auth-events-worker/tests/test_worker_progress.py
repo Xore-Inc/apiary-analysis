@@ -383,3 +383,59 @@ def test_progress_is_published_without_identities(store):
         "complete",
     }
     assert store.checkpoint() is None, "beside the checkpoint, not over it"
+
+
+def test_a_full_overlap_does_not_hold_the_checkpoint(run, store, monkeypatch):
+    now = MIDNIGHT + 2 * HOUR
+    checkpoint = now - 5 * MINUTE
+    dense = [event(f"d{i}", checkpoint - 10 * MINUTE + i * 50) for i in range(12_000)]
+    later = [event(f"n{i}", checkpoint + 1000 + i * 1000) for i in range(100)]
+    keycloak = Keycloak(dense + later)
+    clock = [0.0]
+    answer = keycloak.get
+
+    def slow(*args, **kwargs):
+        clock[0] += 3
+        return answer(*args, **kwargs)
+
+    keycloak.get = slow
+    monkeypatch.setattr(worker.time, "monotonic", lambda: clock[0])
+    progress = worker.Progress()
+    worker.save_checkpoint(store.es, checkpoint)
+    cycles = 1
+    while not run(keycloak, now, progress=progress):
+        cycles += 1
+        assert cycles < 20
+    assert cycles > 1, "the overlap takes longer than one cycle"
+    assert store.checkpoint() == now
+    assert store.ids() == {e["id"] for e in dense + later}
+    # The next poll reads the overlap before the new checkpoint again.
+    keycloak.calls.clear()
+    keycloak.events.append(event("late", now - 9 * MINUTE))
+    run(keycloak, now + MINUTE, progress=progress)
+    assert keycloak.calls[0][0] == now - worker.OVERLAP_MS
+    assert "late" in store.ids()
+
+
+def test_a_cycle_that_failed_goes_on_where_it_was_unless_the_checkpoint_moved(run, store):
+    now = MIDNIGHT + 240 * HOUR
+    keycloak = Keycloak([event("a", MIDNIGHT + 30 * HOUR)])
+    progress = worker.Progress()
+    keycloak.fail_after = 3
+    with pytest.raises(worker.requests.ConnectionError):
+        run(keycloak, now, checkpoint=MIDNIGHT, progress=progress)
+    keycloak.fail_after = None
+    done = store.checkpoint()
+    assert MIDNIGHT < done < now
+    run(keycloak, now, progress=progress)
+    assert keycloak.calls[3][0] == done + 1
+    keycloak.calls.clear()
+    progress.next_ms = now
+    run(keycloak, now, checkpoint=MIDNIGHT, progress=progress)
+    assert keycloak.calls[0][0] == MIDNIGHT - worker.OVERLAP_MS
+    assert store.ids() == {"a"}
+
+
+def test_a_checkpoint_in_the_future_is_an_error(run, store):
+    with pytest.raises(worker.Unconfirmed):
+        run(Keycloak([]), MIDNIGHT, checkpoint=MIDNIGHT + 24 * HOUR)

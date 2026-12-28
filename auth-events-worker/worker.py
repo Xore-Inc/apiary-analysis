@@ -177,6 +177,7 @@ class Progress:
 
     last_contact_ms: int | None = None  # Keycloak answered
     confirmed_ms: int | None = None  # everything up to here is stored
+    next_ms: int | None = None  # where a cycle that ran out of time goes on
     items: Counter = field(default_factory=Counter)
 
     def report(self, now_ms: int) -> dict:
@@ -322,11 +323,18 @@ def write_events(es: Elasticsearch, docs: list[dict], items: Counter) -> None:
 
 def run_cycle(es: Elasticsearch, token: str, progress: Progress) -> bool:
     """Reads, stores and confirms window after window up to now. False when
-    the cycle's time is over before that; the next one goes on from there."""
+    the cycle's time is over before that; the next one goes on from there, also
+    within the overlap: it is read once for a poll, however full it is."""
     deadline = time.monotonic() + CYCLE_SECONDS
     end = now_ms()
-    confirmed = progress.confirmed_ms = load_checkpoint(es)
+    before, confirmed = progress.confirmed_ms, load_checkpoint(es)
+    progress.confirmed_ms = confirmed
     start = confirmed - OVERLAP_MS
+    if start > end:
+        raise Unconfirmed("the checkpoint lies in the future")
+    if progress.next_ms is not None and confirmed == before:
+        start = progress.next_ms
+    progress.next_ms = None
     size = MAX_WINDOW_MS
     while start <= end:
         stop = min(end, start + size - 1)
@@ -342,11 +350,14 @@ def run_cycle(es: Elasticsearch, token: str, progress: Progress) -> bool:
         if stop > confirmed:
             save_checkpoint(es, stop)
             confirmed = progress.confirmed_ms = stop
-        start = stop + 1
+        start = progress.next_ms = stop + 1
         if len(docs) < PAGE_SIZE // 4:
             size = min(size * 2, MAX_WINDOW_MS)
         if time.monotonic() > deadline:
-            return start > end
+            break
+    if start <= end:
+        return False
+    progress.next_ms = None
     return True
 
 
