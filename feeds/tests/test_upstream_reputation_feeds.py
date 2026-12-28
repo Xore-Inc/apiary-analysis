@@ -30,7 +30,7 @@ urf.KEY_DIR = tempfile.mkdtemp(prefix="feeds-keys-")
 # Without an own list nothing is looked up.
 Path(urf.KEY_DIR, "feeds-own-ips").write_text("9.9.9.9\n")
 
-OWN = urf.networks("203.0.113.9,9.9.9.9")
+OWN = urf.networks("203.0.113.9,9.9.9.9")[0]
 SHA = "ca076102fad87da50fd422d479fd2c8f0ed5ec8466b6d4282a36c99b236b7354"
 
 
@@ -1342,7 +1342,7 @@ def test_candidates_takes_the_sandbox_addresses_from_that_file(monkeypatch):
     assert got == [("8.8.4.21", 900, None), ("8.8.4.20", 100, 900), ("8.8.4.21", 900, 700)]
 
 
-RANGES = urf.networks("9.9.9.16/29, 2a00:1450:4001::/64")
+RANGES = urf.networks("9.9.9.16/29, 2a00:1450:4001::/64")[0]
 
 
 def test_a_range_of_ours_counts_whole_and_a_zone_is_refused():
@@ -1400,8 +1400,69 @@ def test_without_an_own_list_nothing_is_asked_and_it_says_so(
     assert all(r["status"] == "failed" and "nothing is looked up" in r["last_error"] for r in rows)
 
 
+@pytest.mark.parametrize(
+    "text, why",
+    [
+        ("9.9.9.0/24\n8.8.8.8 # the other host\n", ""),
+        ("\ufeff9.9.9.9\n", ""),
+        ("9.9.9.9\nother-host 8.8.8.8\n", "feeds-own-ips line 2 is neither an address nor a range"),
+        ("9.9.9.9\n8.8.8.8/33\n", "feeds-own-ips line 2 is neither an address nor a range"),
+        ("192.168.7.0/24\n10.9.0.0/24\nfd00::/8\n", "there is no public address"),
+    ],
+)
+def test_an_own_list_is_read_completely_or_nothing_is_asked(monkeypatch, tmp_path, text, why):
+    for name in urf.OWN_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(urf, "KEY_DIR", str(tmp_path))
+    (tmp_path / "feeds-own-ips").write_text(text, encoding="utf-8")
+    problem = urf.own_problem()
+    assert why in problem and bool(problem) == bool(why)
+    assert "8.8.8.8" not in problem, "the entry may be one of ours"
+    if not why:
+        assert not urf.lookupable_ip("9.9.9.9", urf.own_addresses())
+
+
+def test_a_misspelled_own_domain_makes_the_list_count_as_not_set(monkeypatch, tmp_path):
+    monkeypatch.setattr(urf, "KEY_DIR", str(tmp_path))
+    monkeypatch.delenv("APIARY_OWN_DOMAINS", raising=False)
+    (tmp_path / "feeds-own-domains").write_text("*.Decoy.net # ours\nother.org\n")
+    assert urf.own_domains() == {"decoy.net", "other.org"}
+    (tmp_path / "feeds-own-domains").write_text("decoy.net\nhttps://other.org\n")
+    assert urf.own_domains() == set()
+
+
+def test_our_ipv4_address_inside_an_ipv6_one_is_ours():
+    own = urf.networks("9.9.9.9")[0]
+    for text in (
+        "::9.9.9.9",
+        "::ffff:0:9.9.9.9",
+        "64:ff9b:1::909:909",
+        "2a00:1450:4001::5efe:9.9.9.9",
+        "2a00:1450:4001::200:5efe:9.9.9.9",
+        "2002:909:909::1",
+    ):
+        assert not urf.lookupable_ip(text, own), text
+    # Written another way, or not given out: never an address to ask about.
+    assert not urf.lookupable_ip("::8.8.8.8", own) and not urf.lookupable_ip("4000::1", own)
+    assert urf.lookupable_ip("2a00:1450:4001::5efe:8.8.8.8", own)
+
+
+VECTORS = json.loads((ROOT / "feeds" / "tests" / "own-name-vectors.json").read_text())
+
+
+@pytest.mark.parametrize("case", VECTORS["names"], ids=lambda case: case["name"])
+def test_a_name_that_says_a_name_or_address_of_ours_is_not_asked_about(case):
+    own, bad = urf.networks("\n".join(VECTORS["own_addresses"]))
+    assert not bad
+    assert urf.names_us(case["name"], set(VECTORS["own_domains"]), own) == case["ours"]
+
+
+def test_a_candidate_is_text():
+    assert not urf.lookupable("ip", {"9.9.9.9": 1}, OWN, set())
+
+
 def test_without_our_own_domains_no_domain_is_asked_about():
-    assert not urf.lookupable_domain("evil.example.net", set())
+    assert not urf.lookupable_domain("evil.example.net", set(), OWN)
 
 
 def test_one_source_gets_only_so_many_servers_in_and_weight_is_by_sources(monkeypatch, tmp_path):
@@ -1495,5 +1556,144 @@ def test_the_installer_keeps_ranges_and_stops_without_an_address(tmp_path):
         "9.9.9.40",
         "9.9.9.41",
     }
-    assert urf.networks(",".join(got.stdout.split()))
+    nets, bad = urf.networks(got.stdout)
+    assert len(nets) == 5 and not bad
+    assert run("192.168.7.5/24", "ES_HOME_NET=10.9.0.0/24").returncode == 1
     assert run("", "OTHER=1").returncode == 1
+
+
+def _expired(db, source, value, itype, verdict, now):
+    db.execute(
+        "INSERT INTO cache VALUES(?,?,?,?,?,?,?,?)",
+        (source, value, itype, 0, now - 1, 1, verdict, "{}"),
+    )
+
+
+def test_outdated_warnings_go_first_up_to_a_third_of_the_budget_latest_seen_first():
+    """APIARY#4541: an expired "malicious" waited in line like any address; all of
+    them together must not take the budget of the new ones."""
+    clock = Clock()
+    saved = dict(urf.PROVIDERS["abuseipdb"])
+    urf.PROVIDERS["abuseipdb"].update(limit=9, interval=0.0)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+            db = urf.open_db(d)
+            warned = []
+            for i in range(5):
+                _expired(db, "abuseipdb", f"8.8.1.{i}", "ip", "malicious", clock.t)
+                seen = clock.t - 1000 + i  # the last one was seen last
+                warned.append(
+                    {"type": "ip", "value": f"8.8.1.{i}", "priority": 1, "last_seen": seen}
+                )
+            _expired(db, "abuseipdb", "8.8.3.1", "ip", "benign", clock.t)
+            quiet = [{"type": "ip", "value": "8.8.3.1", "priority": 2}]
+            urf.enqueue(db, warned + quiet + _ips(2, 20, 100), clock.t, set(), set(), {"abuseipdb"})
+            db.commit()
+            db.close()
+            fake = _found_nothing()
+            urf.http, old = fake, urf.http
+            try:
+                urf.lookup_pass(
+                    d,
+                    None,
+                    3600,
+                    {"abuseipdb"},
+                    kd,
+                    sleep=clock.sleep,
+                    clock=clock,
+                    shares=urf.wait_shares("0"),
+                )
+            finally:
+                urf.http = old
+            asked = _asked(fake)
+    finally:
+        urf.PROVIDERS["abuseipdb"] = saved
+    assert asked[:3] == ["8.8.1.4", "8.8.1.3", "8.8.1.2"], asked
+    assert len(asked) == 9 and all(a.startswith("8.8.2.") for a in asked[3:]), asked
+
+
+def test_warnings_waiting_alone_are_still_served_within_their_third():
+    clock = Clock()
+    saved = dict(urf.PROVIDERS["abuseipdb"])
+    urf.PROVIDERS["abuseipdb"].update(limit=9, interval=0.0)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+            db = urf.open_db(d)
+            for i in range(5):
+                _expired(db, "abuseipdb", f"8.8.1.{i}", "ip", "suspicious", clock.t)
+            urf.enqueue(db, _ips(1, 5, 1), clock.t, set(), set(), {"abuseipdb"})
+            db.commit()
+            db.close()
+            fake = _found_nothing()
+            urf.http, old = fake, urf.http
+            try:
+                # The default share: its slot finds nothing else to take.
+                urf.lookup_pass(d, None, 3600, {"abuseipdb"}, kd, sleep=clock.sleep, clock=clock)
+            finally:
+                urf.http = old
+            assert len(_asked(fake)) == 3
+    finally:
+        urf.PROVIDERS["abuseipdb"] = saved
+
+
+def test_candidates_says_when_each_value_was_seen_last(monkeypatch):
+    class Es(Composite):
+        def req(self, method, path, body):
+            aggs = body["aggs"]["v"]
+            if "composite" in aggs:
+                return super().req(method, path, body)
+            if aggs["terms"]["field"] != "source.ip":
+                return {"aggregations": {"v": {"buckets": []}}}
+            assert body["aggs"]["v"]["aggs"]["last"] == {"max": {"field": "@timestamp"}}
+            bucket = {"key": "8.8.4.21", "doc_count": 3, "last": {"value": 1_800_000_000_000}}
+            return {"aggregations": {"v": {"buckets": [bucket]}}}
+
+    monkeypatch.setattr(urf.K, "es_from_env", lambda: Es([]))
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "candidates.json")
+        assert urf.main(["candidates", "--root", d, "--out", out]) == 0
+        (got,) = json.loads(Path(out).read_text())["candidates"]
+    assert got["last_seen"] == 1_800_000_000
+
+
+def test_a_candidate_with_a_figure_that_is_none_is_left_out(tmp_path):
+    good = {"type": "ip", "value": "8.8.8.8", "priority": 2, "last_seen": 1.5}
+    bad = [{**good, "priority": "2"}, {**good, "last_seen": None}, {**good, "last_seen": [1]}]
+    path = tmp_path / "cands.json"
+    path.write_text(json.dumps({"candidates": [*bad, {**good, "priority": float("inf")}, good]}))
+    assert urf.read_candidates(str(path)) == [good]
+
+
+def test_the_listed_networks_load_as_rows_of_their_own_kind(monkeypatch):
+    """APIARY#4541: a network (ASN) had no reputation at all."""
+    lines = [
+        json.dumps({"asn": 64500 + i, "rir": "arin", "cc": "US", "asname": f"NET-{i}"})
+        for i in range(60)
+    ]
+    lines += [json.dumps({"type": "metadata", "copyright": "x"}), "not json", '{"asn":"9"}']
+    body = "\n".join(lines).encode()
+    monkeypatch.setattr(urf, "http_feed", lambda *a, **k: urf.Resp(200, {}, body))
+    with tempfile.TemporaryDirectory() as d:
+        version = urf.fetch_feed(d, "spamhaus-asndrop", set(), "")
+        rows = json.loads(Path(d, "upstream", "spamhaus-asndrop", version, "iocs.json").read_text())
+    assert len(rows) == 60
+    assert {r["type"] for r in rows} == {"asn"}
+    first = next(r for r in rows if r["value"] == "64500")
+    assert first["verdict"] == "malicious"
+    assert first["threat"] == "network on Spamhaus ASN-DROP: NET-0"
+    assert first["tags"] == ["arin", "US"]
+    # What `load` writes: the kind and the bare number the backend asks for, and
+    # no key an event-tagging policy matches on.
+    docs = [doc for _, doc in urf.K.ioc_docs(rows, "spamhaus-asndrop", "v1")]
+    doc = next(d for d in docs if d["value"] == "64500")
+    assert (doc["type"], doc["source"], doc["verdict"]) == ("asn", "spamhaus-asndrop", "malicious")
+    assert not {"network", "sha256", "domain", "ja3", "cert_sha1"} & set(doc)
+
+
+def test_only_a_real_network_number_becomes_a_row():
+    lines = [{"asn": n} for n in (-7, 0, 1 << 32, 10**30, True, "64500")]
+    lines += [{"asn": (1 << 32) - 1, "rir": {"a": 1}, "cc": "NL"}, {"asn": 64500, "cc": "x" * 21}]
+    rows = urf.parse_asndrop("\n".join(json.dumps(line) for line in lines))
+    assert [(r["value"], r["tags"]) for r in rows] == [("4294967295", ["NL"]), ("64500", [])]

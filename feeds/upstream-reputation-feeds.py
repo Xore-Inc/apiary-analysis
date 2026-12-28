@@ -6,7 +6,7 @@ Builds on feeds/upstream-knowledge-sync.py (same versioned store
 adds two kinds of upstream source:
 
   feeds     downloads, one version per change: abuse.ch Feodo Tracker and
-            SSLBL (with the abuse.ch Auth-Key), Spamhaus DROP/EDROP, FireHOL
+            SSLBL (with the abuse.ch Auth-Key), Spamhaus DROP/EDROP/ASN-DROP, FireHOL
             level1, ET compromised IPs, blocklist.de, CINS Army, the Tor exit
             list, DShield, OpenPhish community, and the CIRCL and Botvrij.eu
             MISP OSINT feeds. Each is parsed into indicator rows
@@ -65,6 +65,7 @@ import hashlib
 import importlib.util
 import ipaddress
 import json
+import math
 import os
 import re
 import sqlite3
@@ -165,6 +166,19 @@ FEEDS: dict[str, dict] = {
             "name": "Spamhaus DROP terms (free to use to protect your own networks; no redistribution)",
             "url": "https://www.spamhaus.org/drop/",
             "notice": "The Spamhaus Project SLU, DROP list.",
+        },
+    },
+    "spamhaus-asndrop": {
+        "upstream": "Spamhaus ASN-DROP (whole networks, by AS number)",
+        "verdict": "malicious",
+        "stale": 36,
+        "urls": ["https://www.spamhaus.org/drop/asndrop.json"],
+        "parser": "asndrop",
+        "min_rows": 50,
+        "licence": {
+            "name": "Spamhaus DROP terms of use (free of charge; credit Spamhaus)",
+            "url": "https://www.spamhaus.org/drop/terms/",
+            "notice": "The Spamhaus Project SLU, ASN-DROP list.",
         },
     },
     "firehol-level1": {
@@ -472,33 +486,66 @@ _NON_PUBLIC = [
     )
 ]
 
+# What is given out for use on the Internet; every other IPv6 address is some
+# other writing of an IPv4 one or not reached from outside.
+GLOBAL_IPV6 = ipaddress.ip_network("2000::/3")
+
 # The fleet's own addresses, each a network: a range counts whole.
 Own = frozenset[ipaddress.IPv4Network | ipaddress.IPv6Network]
 
 
-def networks(text: str) -> Own:
-    """The addresses and ranges in a comma separated text; anything else is
-    left out."""
-    out = set()
-    for part in text.split(","):
-        try:
-            out.add(ipaddress.ip_network(part.strip(), strict=False))
-        except ValueError:
-            continue
-    return frozenset(out)
+def networks(text: str, where: str = "") -> tuple[Own, list[str]]:
+    """The addresses and ranges in a list (commas, blanks or lines between them,
+    `#` starts a comment), and where an entry is neither. The entry itself is
+    never named: it may be one of ours."""
+    out, bad = set(), []
+    for number, line in enumerate(text.removeprefix("\ufeff").splitlines(), 1):
+        # Our settings write a list as `[!192.0.2.1, "198.51.100.0/24"]` too.
+        for part in re.split(r"[\s,]+", re.sub(r"[][\"'!]", "", line.split("#", 1)[0])):
+            try:
+                if part:
+                    out.add(ipaddress.ip_network(part, strict=False))
+            except ValueError:
+                bad.append(f"{where} line {number} is neither an address nor a range")
+    return frozenset(out), bad
 
 
 def is_own(ip, own: Own) -> bool:
     return any(ip.version == net.version and ip in net for net in own)
 
 
+def carried(ip) -> list:
+    """The IPv4 addresses an IPv6 address may carry: its last 32 bits (ISATAP,
+    NAT64, mapped), and those of 6to4 and Teredo."""
+    if ip.version == 4:
+        return []
+    n = int(ip)
+    inside = [n & 0xFFFFFFFF]
+    if n >> 112 == 0x2002:
+        inside.append(n >> 80 & 0xFFFFFFFF)
+    if n >> 96 == 0x20010000:
+        inside += [n >> 64 & 0xFFFFFFFF, ~n & 0xFFFFFFFF]
+    return [ipaddress.IPv4Address(part) for part in inside]
+
+
+def is_ours(ip, own: Own) -> bool:
+    """Ours as it is, or as the IPv4 address inside an IPv6 one."""
+    return any(is_own(one, own) for one in [ip, *carried(ip)])
+
+
+def is_public(net) -> bool:
+    """Whether a network holds addresses that are reached from outside."""
+    if net.version == 6 and not net.overlaps(GLOBAL_IPV6):
+        return False
+    return not any(net.version == n.version and net.subnet_of(n) for n in _NON_PUBLIC)
+
+
 def own_file(name: str) -> tuple[str, str]:
-    """(content as one comma separated line, what is wrong with the file). A
-    file that is not there has no content; whether that is wrong, the caller
-    says."""
+    """(content, what is wrong with the file). A file that is not there has no
+    content; whether that is wrong, the caller says."""
     try:
         with open(os.path.join(KEY_DIR, name), encoding="utf-8") as f:  # operator files
-            return f.read().replace("\n", ","), ""
+            return f.read(), ""
     except FileNotFoundError:
         return "", ""
     except (OSError, UnicodeDecodeError) as e:
@@ -508,31 +555,56 @@ def own_file(name: str) -> tuple[str, str]:
 OWN_FILES = ("feeds-own-ips", "feeds-own-ips.extra")
 
 
-def own_addresses(extra: str = "") -> Own:
+OWN_SETTINGS = ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS")
+
+
+def own_lists() -> tuple[Own, list[str]]:
     """The fleet's own addresses: HONEYPOT_SELF_IPS / ES_HOME_NET / PUBLIC_IP /
-    APIARY_OWN_IPS (comma separated), /etc/apiary/feeds-own-ips and .extra."""
-    names = ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS")
+    APIARY_OWN_IPS, /etc/apiary/feeds-own-ips and .extra; and what is wrong with
+    them."""
     # feeds-own-ips is written by install-upstream-feeds.sh (stacks' .env + this
     # host's addresses); feeds-own-ips.extra is the operator's own list (the VPS's
     # public addresses, ...) and is never overwritten.
-    files = [own_file(name)[0] for name in OWN_FILES]
-    return networks(",".join([*(os.environ.get(k, "") for k in names), extra, *files]))
+    known, problems = set(), []
+    for name in OWN_SETTINGS:
+        nets, bad = networks(os.environ.get(name, ""), name)
+        known |= nets
+        problems += bad
+    for name in OWN_FILES:
+        text, problem = own_file(name)
+        nets, bad = networks(text, name)
+        known |= nets
+        problems += [problem] if problem else bad
+    return frozenset(known), problems
+
+
+def own_addresses() -> Own:
+    return own_lists()[0]
 
 
 def own_problem() -> str:
-    """Why nothing may be asked about: without the list of our own addresses
-    nobody can say that an address is not ours. Empty when all is well."""
-    problems = [problem for _, problem in map(own_file, OWN_FILES) if problem]
-    if not problems and not own_addresses():
-        problems = ["there is no list of our own addresses"]
+    """Why nothing may be asked about: without the list of our own addresses,
+    or with an entry in it that nobody can read, nobody can say that an address
+    is not ours. Empty when all is well."""
+    own, problems = own_lists()
+    if not problems and not any(map(is_public, own)):
+        problems = ["there is no public address in the list of our own addresses"]
     if problems:
         return f"nothing is looked up: {'; '.join(problems)} (feeds/install-upstream-feeds.sh writes it to {KEY_DIR})"
     return ""
 
 
 def own_domains() -> set[str]:
-    raw = os.environ.get("APIARY_OWN_DOMAINS", "") + "," + own_file("feeds-own-domains")[0]
-    return {d.strip().lower().strip(".") for d in raw.split(",") if d.strip()}
+    """Our own domains. A list with an entry that is no domain name counts as
+    no list: a misspelled one would match nothing and let the name through."""
+    raw = (
+        os.environ.get("APIARY_OWN_DOMAINS", "")
+        + "\n"
+        + own_file("feeds-own-domains")[0].removeprefix("\ufeff")
+    )
+    names = re.split(r"[\s,]+", re.sub(r"#.*", "", raw))
+    known = {d.lower().removeprefix("*.").strip(".") for d in names if d}
+    return known if all(map(DOMAIN.match, known)) else set()
 
 
 def public_address(text: str, own: Own) -> str | None:
@@ -545,7 +617,9 @@ def public_address(text: str, own: Own) -> str | None:
         return None
     if getattr(ip, "scope_id", None) is not None or ip.is_multicast or ip.is_unspecified:
         return None
-    if is_own(ip, own) or any(ip in net for net in _NON_PUBLIC if net.version == ip.version):
+    if is_ours(ip, own) or any(ip in net for net in _NON_PUBLIC if net.version == ip.version):
+        return None
+    if ip.version == 6 and ip not in GLOBAL_IPV6:
         return None
     return str(ip)
 
@@ -574,7 +648,38 @@ INTERNAL_TLDS = {
 }
 
 
-def lookupable_domain(text: str, owns: set[str]) -> bool:
+def written_in(name: str) -> list:
+    """The addresses a name writes out, as providers name their lines: four
+    numbers in either order, eight hex digits, or an IPv6 address with dashes.
+    The same rule as apiary-backend's run_exports/handoff.rs; both read
+    tests/own-name-vectors.json."""
+    found = []
+    parts = re.split(r"[._-]", name)
+    for at in range(len(parts) - 3):
+        four = [re.sub(r"^[a-z]+", "", part) for part in parts[at : at + 4]]
+        if all(re.fullmatch(r"[0-9]{1,3}", n) and int(n) < 256 for n in four):
+            numbers = bytes(map(int, four))
+            found += [ipaddress.IPv4Address(numbers), ipaddress.IPv4Address(numbers[::-1])]
+    found += [
+        ipaddress.IPv4Address(int(part, 16)) for part in parts if re.fullmatch("[0-9a-f]{8}", part)
+    ]
+    for label in name.split("."):
+        try:
+            found.append(ipaddress.IPv6Address(label.replace("-", ":")))
+        except ValueError:
+            continue
+    return found
+
+
+def names_us(name: str, owns: set[str], own: Own) -> bool:
+    """Whether a name is ours, or says one of our names or addresses: whoever
+    asks our DNS decoy chooses the name."""
+    if any(f".{o}." in f".{name}." for o in owns):
+        return True
+    return any(is_ours(ip, own) for ip in written_in(name))
+
+
+def lookupable_domain(text: str, owns: set[str], own: Own) -> bool:
     if not owns:  # nobody can say that it is not ours
         return False
     d = text.strip().lower().strip(".")
@@ -585,16 +690,18 @@ def lookupable_domain(text: str, owns: set[str]) -> bool:
         return False
     except ValueError:
         pass
-    return not any(d == o or d.endswith("." + o) for o in owns)
+    return not names_us(d, owns, own)
 
 
 def lookupable(itype: str, value: str, own: Own, domains: set[str]) -> bool:
+    if not isinstance(value, str):
+        return False
     if itype == "ip":
         return lookupable_ip(value, own)
     if itype == "sha256":
         return bool(SHA256.match(value))
     if itype == "domain":
-        return lookupable_domain(value, domains)
+        return lookupable_domain(value, domains, own)
     return False
 
 
@@ -697,6 +804,34 @@ def parse_spamhaus(text: str) -> list[dict]:
             )
         if row:
             rows.append(row)
+    return rows
+
+
+def parse_asndrop(text: str) -> list[dict]:
+    """One JSON object a line; the value is the AS number alone."""
+    rows = []
+    for line in _clean_lines(text):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or type(d.get("asn")) is not int:
+            continue
+        if not 0 < d["asn"] < 1 << 32:
+            continue
+        rows.append(
+            {
+                "type": "asn",
+                "value": str(d["asn"]),
+                "threat": f"network on Spamhaus ASN-DROP: {str(d.get('asname', ''))[:120]}",
+                "tags": [
+                    t
+                    for t in (d.get("rir"), d.get("cc"))
+                    if isinstance(t, str) and 0 < len(t) <= 20
+                ],
+                "reference": "https://www.spamhaus.org/drop/",
+            }
+        )
     return rows
 
 
@@ -1005,6 +1140,8 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             rows = parse_dshield(texts[0])
         elif p == "spamhaus":
             rows = parse_spamhaus("\n".join(texts))
+        elif p == "asndrop":
+            rows = parse_asndrop(texts[0])
         elif p == "feodo":
             rows = parse_feodo(texts[0])
         elif p == "sslbl":
@@ -1991,7 +2128,12 @@ def read_candidates(path: str) -> list[dict]:
     return [
         c
         for c in data.get("candidates", [])
-        if c.get("type") in ("ip", "sha256", "domain") and c.get("value")
+        if c.get("type") in ("ip", "sha256", "domain")
+        and c.get("value")
+        and all(
+            isinstance(c.get(k, 0), int | float) and math.isfinite(c.get(k, 0))
+            for k in ("priority", "last_seen", "first_seen")
+        )
     ]
 
 
@@ -2046,6 +2188,15 @@ def save_cursor(candidates_path: str) -> None:
     os.replace(path + ".tmp", path)
 
 
+# An indicator whose outdated answer was a warning is queued with this plus the
+# time it was last seen, so it can be told apart and taken in that order
+# (APIARY#4541). Above any event count and any timestamp. Such warnings are
+# looked up before anything else, but together they take at most this share of a
+# service's budget.
+WARNED = 1e12
+WARNED_SHARE = 3
+
+
 def priority_for(spec: dict, candidate: dict, ts: float) -> float:
     if spec.get("newest_first"):
         return float(candidate.get("first_seen") or ts)
@@ -2074,14 +2225,17 @@ def enqueue(
             if t not in spec["types"] or not lookupable(t, v, own, domains):
                 continue
             hit = db.execute(
-                "SELECT expires_at FROM cache WHERE source=? AND indicator=?", (name, v)
+                "SELECT expires_at, verdict FROM cache WHERE source=? AND indicator=?", (name, v)
             ).fetchone()
             if hit and hit[0] > ts:
                 continue
+            priority = priority_for(spec, c, ts)
+            if hit and hit[1] in ("malicious", "suspicious"):
+                priority = WARNED + float(c.get("last_seen") or ts)
             db.execute(
                 "INSERT INTO queue(source, indicator, itype, priority, queued_at, next_try) VALUES(?,?,?,?,?,0) "
                 "ON CONFLICT(source, indicator) DO UPDATE SET priority=excluded.priority",
-                (name, v, t, priority_for(spec, c, ts), ts),
+                (name, v, t, priority, ts),
             )
             n += 1
     # Expiry only drops the request. It never writes a verdict. The number
@@ -2220,15 +2374,49 @@ def do_lookup(
     return "retry", None, r
 
 
-_PICK = "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
+_PICK = (
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority<1e12 ORDER BY "
+)
+WARNED_FIRST = (
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority>=1e12 ORDER BY priority DESC LIMIT 1"
+)
 BUSIEST_FIRST = _PICK + "priority DESC, queued_at ASC LIMIT 1"
 OLDEST_FIRST = _PICK + "queued_at ASC, priority DESC LIMIT 1"
 # priority is the first sighting here; what another source already found is last.
 NEWEST_UNKNOWN_FIRST = (
-    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority<1e12 ORDER BY "
     "EXISTS(SELECT 1 FROM cache c WHERE c.indicator=queue.indicator AND c.source<>queue.source "
     "AND c.found=1), priority DESC, queued_at DESC LIMIT 1"
 )
+
+
+def warned_allowed(db, name: str, ts: float) -> bool:
+    """Whether outdated warnings may still take a lookup of this service: they
+    have used less than their share of its window's (and day's) budget."""
+    spec, counter = PROVIDERS[name], f"{name}:warned"
+    if used(db, counter, spec["window"], ts) >= daily_limit(db, name, ts)[0] // WARNED_SHARE:
+        return False
+    cap = spec.get("day_cap")
+    return not cap or used(db, counter, "day", ts) < max(1, cap // WARNED_SHARE)
+
+
+def next_queued(db, name: str, order: str, ts: float) -> tuple[tuple | None, bool]:
+    """The next entry of `name` and whether it is an outdated warning: those
+    first while their share lasts, except in the slot of the longest waiting,
+    which takes one only when nothing else waits."""
+    allowed = warned_allowed(db, name, ts)
+    if allowed and order != OLDEST_FIRST:
+        row = db.execute(WARNED_FIRST, (name, ts)).fetchone()
+        if row:
+            return row, True
+    row = db.execute(order, (name, ts)).fetchone()
+    if row or not allowed:
+        return row, False
+    row = db.execute(WARNED_FIRST, (name, ts)).fetchone()
+    return row, bool(row)
 
 
 def lookup_pass(
@@ -2315,12 +2503,12 @@ def lookup_pass(
             order = OLDEST_FIRST if waiting else BUSIEST_FIRST
             if spec.get("newest_first"):
                 order = NEWEST_UNKNOWN_FIRST
-            row = db.execute(order, (name, ts)).fetchone()
+            row, warned = next_queued(db, name, order, ts)
             if not row:
                 continue
             due = next_ok[name]
             if due <= ts:
-                pick = (name, row, waiting)
+                pick = (name, row, waiting and not warned, warned)
                 break
             wait = due if wait is None else min(wait, due)
         if not pick:
@@ -2328,7 +2516,7 @@ def lookup_pass(
                 break
             sleep(max(0.0, wait - ts))
             continue
-        name, (value, itype, _), waiting = pick
+        name, (value, itype, _), waiting, warned = pick
         spec = PROVIDERS[name]
         hit = db.execute(
             "SELECT expires_at FROM cache WHERE source=? AND indicator=?", (name, value)
@@ -2340,6 +2528,8 @@ def lookup_pass(
         outcome, doc, resp = do_lookup(db, name, itype, value, active[name], ts, own, domains)
         if waiting and outcome != "skip":
             bump(db, f"{name}:waiting", ts)
+        if warned and outcome != "skip":
+            bump(db, f"{name}:warned", ts)
         next_ok[name] = clock() + spec["interval"]
         if resp is not None:
             ri = rate_info(resp.headers)
@@ -2536,7 +2726,7 @@ def refused_without_own_list(root: str | None = None, only: set[str] | None = No
     why = own_problem()
     if not why:
         if not own_domains():
-            print("no list of our own domains: no domain is looked up", file=sys.stderr)
+            print("no usable list of our own domains: no domain is looked up", file=sys.stderr)
         return False
     print(why, file=sys.stderr)
     for name in PROVIDERS if root else ():
@@ -2576,6 +2766,15 @@ def cmd_lookup(a) -> int:
 EVENT_INDICES = (
     "honeypot-v2-*,suricata-v2-*,zeek-v1-*,zeek-proxy-v1-*,huginn-v1-*,traefik-v1-*,portbridge-v2-*"
 )
+
+
+LAST_SEEN = {"last": {"max": {"field": "@timestamp"}}}
+
+
+def last_seen(bucket: dict) -> dict:
+    """The candidate field saying when a bucket's value was seen last."""
+    ms = (bucket.get("last") or {}).get("value")
+    return {"last_seen": ms / 1000} if ms else {}
 
 
 DOWNLOAD_SCHEMES = ("http", "https", "ftp", "tftp")
@@ -2741,7 +2940,7 @@ def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], 
                     "must_not": [{"term": {"honeypot.internal_probe": True}}],
                 }
             },
-            "aggs": {"v": {"composite": composite}},
+            "aggs": {"v": {"composite": composite, "aggs": LAST_SEEN}},
         },
     )
     page = res["aggregations"]["v"]
@@ -2766,7 +2965,10 @@ def cmd_candidates(a) -> int:
     ips = es.req(
         "POST",
         f"/{EVENT_INDICES}/_search",
-        {**base, "aggs": {"v": {"terms": {"field": "source.ip", "size": a.ips}}}},
+        {
+            **base,
+            "aggs": {"v": {"terms": {"field": "source.ip", "size": a.ips}, "aggs": LAST_SEEN}},
+        },
     )
     hashes = es.req(
         "POST",
@@ -2777,7 +2979,7 @@ def cmd_candidates(a) -> int:
             "aggs": {
                 "v": {
                     "terms": {"field": "file.hash.sha256", "size": a.hashes},
-                    "aggs": {"first": {"min": {"field": "@timestamp"}}},
+                    "aggs": {"first": {"min": {"field": "@timestamp"}}, **LAST_SEEN},
                 }
             },
         },
@@ -2795,7 +2997,9 @@ def cmd_candidates(a) -> int:
                     ]
                 }
             },
-            "aggs": {"v": {"terms": {"field": "honeypot.query", "size": a.domains}}},
+            "aggs": {
+                "v": {"terms": {"field": "honeypot.query", "size": a.domains}, "aggs": LAST_SEEN}
+            },
         },
     )
     urls = es.req(
@@ -2839,10 +3043,12 @@ def cmd_candidates(a) -> int:
     for b in rare:
         ip = str(b["key"]["ip"])
         if lookupable_ip(ip, own):
-            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"]})
+            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"], **last_seen(b)})
     for b in ips["aggregations"]["v"]["buckets"]:
         if lookupable_ip(str(b["key"]), own):
-            cands.append({"type": "ip", "value": str(b["key"]), "priority": b["doc_count"]})
+            cands.append(
+                {"type": "ip", "value": str(b["key"]), "priority": b["doc_count"], **last_seen(b)}
+            )
     for b in hashes["aggregations"]["v"]["buckets"]:
         v = str(b["key"]).lower()
         if SHA256.match(v):
@@ -2853,12 +3059,13 @@ def cmd_candidates(a) -> int:
                     "value": v,
                     "priority": b["doc_count"] * 50,  # a captured payload outranks a scanner
                     **({"first_seen": first / 1000} if first else {}),
+                    **last_seen(b),
                 }
             )
     for b in dom.get("aggregations", {}).get("v", {}).get("buckets", []):
         v = str(b["key"]).lower().strip(".")
-        if lookupable_domain(v, domains):
-            cands.append({"type": "domain", "value": v, "priority": b["doc_count"]})
+        if lookupable_domain(v, domains, own):
+            cands.append({"type": "domain", "value": v, "priority": b["doc_count"], **last_seen(b)})
     # The servers downloads are fetched from (APIARY#4541): few, and worth more
     # than a scanner, like a captured payload. Last, so their priority holds.
     # They weigh by how many sources named them, not by how often one did, and
