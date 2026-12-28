@@ -1308,7 +1308,7 @@ def test_without_an_own_list_nothing_is_asked_and_it_says_so(
         ("\ufeff9.9.9.9\n", ""),
         ("9.9.9.9\nother-host 8.8.8.8\n", "feeds-own-ips line 2 is neither an address nor a range"),
         ("9.9.9.9\n8.8.8.8/33\n", "feeds-own-ips line 2 is neither an address nor a range"),
-        ("192.168.42.0/24\n10.8.0.0/24\nfd00::/8\n", "there is no public address"),
+        ("192.168.7.0/24\n10.9.0.0/24\nfd00::/8\n", "there is no public address"),
     ],
 )
 def test_an_own_list_is_read_completely_or_nothing_is_asked(monkeypatch, tmp_path, text, why):
@@ -1459,5 +1459,5 @@ def test_the_installer_keeps_ranges_and_stops_without_an_address(tmp_path):
     }
     nets, bad = urf.networks(got.stdout)
     assert len(nets) == 5 and not bad
-    assert run("192.168.42.250/24", "ES_HOME_NET=10.8.0.0/24").returncode == 1
+    assert run("192.168.7.5/24", "ES_HOME_NET=10.9.0.0/24").returncode == 1
     assert run("", "OTHER=1").returncode == 1
