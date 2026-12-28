@@ -1358,6 +1358,12 @@ def test_a_name_that_says_a_name_or_address_of_ours_is_not_asked_about(case):
     assert urf.names_us(case["name"], set(VECTORS["own_domains"]), own) == case["ours"]
 
 
+@pytest.mark.parametrize("case", VECTORS["addresses"], ids=lambda case: case["address"])
+def test_an_address_of_ours_is_ours_inside_another_one(case):
+    own, _ = urf.networks("\n".join(VECTORS["own_addresses"]))
+    assert urf.is_ours(urf.ipaddress.ip_address(case["address"]), own) == case["ours"]
+
+
 def test_a_candidate_is_text():
     assert not urf.lookupable("ip", {"9.9.9.9": 1}, OWN, set())
 
