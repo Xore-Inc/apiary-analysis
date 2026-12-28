@@ -134,6 +134,41 @@ def test_zip_without_central_directory():
     )
 
 
+def test_a_cut_listing_says_so_and_the_rest_is_no_archive():
+    def run(members: int, behind: bytes = bytes(64)) -> list[dict]:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+            for n in range(members):
+                zf.writestr(f"m{n}.bin", b"x" * 40)
+        blob = buf.getvalue()
+        local = blob[: blob.find(b"PK\x01\x02")]
+        found = embedded.carve(pe(4096) + local + behind)
+        return [c for c in found["children"] if c["kind"] == "zip"]
+
+    for members in (199, 200, 201, 202, 650):
+        zips = run(members)
+        listing = zips[0]["archive"]
+        cut = members > embedded.MAX_ARCHIVE_ENTRIES
+        check(
+            len(zips) == 1
+            and len(listing["entries"]) == min(members, 200)
+            and listing["entries_total"] == (None if cut else members)
+            and listing.get("stopped") == ("entry_limit" if cut else None),
+            f"{members} members without a directory: one listing, cut {cut}",
+        )
+    # What does not belong to the run is still an archive of its own.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("a.bin", b"a" * 900)
+        zf.writestr("b.bin", b"b" * 900)
+    other = buf.getvalue()[: buf.getvalue().find(b"PK\x01\x02")]
+    zips = run(202, bytes(64) + other)
+    check(
+        [len(z["archive"]["entries"]) for z in zips] == [200, 2],
+        "an archive behind a cut one is found",
+    )
+
+
 def test_bounds_and_garbage():
     fake = b"MZ" + b"\x00" * 0x3A + struct.pack("<I", 0x7FFFFFFF) + bytes(200)
     check(
@@ -157,6 +192,7 @@ if __name__ == "__main__":
     test_elf_and_labels()
     test_zip_listed_not_extracted()
     test_zip_without_central_directory()
+    test_a_cut_listing_says_so_and_the_rest_is_no_archive()
     test_bounds_and_garbage()
     if fails:
         print(f"\n{len(fails)} failure(s)")

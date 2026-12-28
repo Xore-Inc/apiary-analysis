@@ -15,7 +15,7 @@
 #   the bind of /var/dockge/stacks/auth-events-worker-secrets.
 services:
   auth-events-worker:
-    image: ghcr.io/xore-inc/honeypot-auth-events-worker@sha256:9bf1ca64fd28ed73eb7b91dec4cefc6496401ee97fd96375a863909555cd8cc3
+    image: ghcr.io/xore-inc/honeypot-auth-events-worker@sha256:6a9900724061fbb4c0a9d3fe460ba41650efe6bf66467f13f065c160ef5700ef
     environment:
       ES_HOST: https://elasticsearch:9200
       ES_USERNAME: apiary-auth-events
@@ -28,7 +28,7 @@ services:
       KEYCLOAK_CLIENT_SECRET_FILE: /run/secrets/client-secret
       LOG_LEVEL: INFO
       AUTH_EVENTS_PAGE_SIZE: "1000"
-      AUTH_EVENTS_MAX_PAGES_PER_DAY: "100"
+      AUTH_EVENTS_OVERLAP_SECONDS: "600"
     secrets:
       - source: es_password
         target: es_password

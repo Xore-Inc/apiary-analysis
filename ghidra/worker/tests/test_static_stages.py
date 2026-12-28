@@ -235,6 +235,77 @@ class NestedFilesTest(unittest.TestCase):
         )
         self.assertTrue(found["coverage"]["complete"])
 
+    def test_a_result_that_cannot_be_written_costs_only_itself(self) -> None:
+        blobs = (b"one", b"two", b"three")
+        self.tree = {
+            b"root": {"children": [self.child(b, i) for i, b in enumerate(blobs)]},
+            b"one": {"children": [self.child(b"inside one", 1)]},
+            b"two": {"children": [self.child(b"inside two", 1)]},
+        }
+        for failing in (b"one", b"two"):
+            bad = hashlib.sha256(failing).hexdigest()
+            written, patched = [], []
+
+            def write(sha, _payload, bad=bad, written=written) -> None:
+                if sha == bad:
+                    raise OSError(28, "No space left on device")
+                written.append(sha)
+
+            self.worker.write_result = write
+            self.worker.patch_result_field = lambda sha, _k, _v, patched=patched: patched.append(
+                sha
+            )
+            found = self.run_on(b"root")
+            with self.subTest(failing=failing):
+                states = {
+                    blob: (c["analysis"], c["traversal"], c["exit_status"])
+                    for blob, c in zip(blobs, found["children"], strict=True)
+                }
+                self.assertEqual(
+                    states,
+                    {
+                        b: ("not_written" if b == failing else "analysed", "scanned", "ok")
+                        for b in blobs
+                    },
+                )
+                self.assertNotIn(bad, written + patched)
+                self.assertEqual(len(written), 4)
+                self.assertEqual(found["coverage"]["not_written"], 1)
+                self.assertFalse(found["coverage"]["complete"])
+
+    def test_an_analysis_that_fails_and_cannot_be_recorded_costs_only_itself(self) -> None:
+        self.tree = {b"root": {"children": [self.child(b"one", 1), self.child(b"two", 2)]}}
+        bad = hashlib.sha256(b"one").hexdigest()
+
+        def analyse(_client, sha, *rest) -> dict:
+            if sha == bad:
+                raise RuntimeError("no answer")
+            return self.analyse_one(_client, sha, *rest)
+
+        def write(sha, _payload) -> None:
+            if sha == bad:
+                raise OSError(28, "No space left on device")
+
+        self.worker.analyse_one, self.worker.write_result = analyse, write
+        first, second = self.run_on(b"root")["children"]
+        self.assertEqual((first["analysis"], first["traversal"]), ("failed", "not_reached"))
+        self.assertEqual((second["analysis"], second["traversal"]), ("analysed", "scanned"))
+
+    def test_a_search_inside_that_fails_is_not_a_failed_analysis(self) -> None:
+        self.tree = {b"root": {"children": [self.child(b"one", 1), self.child(b"two", 2)]}}
+        search = self.worker.analyse_embedded
+        bad = hashlib.sha256(b"one").hexdigest()
+
+        def look(client, sha, *rest):
+            if sha == bad:
+                raise RuntimeError("no answer")
+            return search(client, sha, *rest)
+
+        self.worker.analyse_embedded = look
+        first, second = self.run_on(b"root")["children"]
+        self.assertEqual((first["analysis"], first["traversal"]), ("analysed", "failed"))
+        self.assertEqual((second["analysis"], second["traversal"]), ("analysed", "scanned"))
+
     def test_a_depth_stop_keeps_the_node_and_says_so(self) -> None:
         self.worker.EMBEDDED_MAX_DEPTH = 1
         self.tree = {b"root": {"children": [self.child(b"one", 1)]}}
