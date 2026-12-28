@@ -655,19 +655,47 @@ INTERNAL_TLDS = {
 
 
 def written_in(name: str) -> list:
-    """The addresses a name writes out, as providers name their lines: four
-    numbers in either order, eight hex digits, or an IPv6 address with dashes.
-    The same rule as apiary-backend's run_exports/handoff.rs; both read
-    tests/own-name-vectors.json."""
-    found = []
-    parts = re.split(r"[._-]", name)
+    """The addresses a name writes out, as providers name their lines and as the
+    parsers of addresses read them: four numbers in either order (decimal, octal,
+    or two hex digits each), one number (decimal, hex, twelve digits), the last
+    two or three numbers in one, or an IPv6 address with dashes. The same rule as
+    apiary-backend's own_addresses.rs; both read tests/own-name-vectors.json."""
+    whole = []
+
+    def numbers(parts: list[str], base: int, top: int = 256) -> list[int]:
+        digits = {8: "[0-7]+", 10: "[0-9]+", 16: "[0-9a-f]+"}[base]
+        if not all(re.fullmatch(digits, part) for part in parts):
+            return []
+        read = [int(part[-40:], base) for part in parts]
+        return read if all(n < top for n in read) else []
+
+    parts = [part.removeprefix("0x") for part in re.split(r"[._-]", name)]
+    bare = [re.sub(r"^[a-z]+", "", part) for part in parts]
+    fours = []
     for at in range(len(parts) - 3):
-        four = [re.sub(r"^[a-z]+", "", part) for part in parts[at : at + 4]]
-        if all(re.fullmatch(r"[0-9]{1,3}", n) and int(n) < 256 for n in four):
-            numbers = bytes(map(int, four))
-            found += [ipaddress.IPv4Address(numbers), ipaddress.IPv4Address(numbers[::-1])]
-    found += [
-        ipaddress.IPv4Address(int(part, 16)) for part in parts if re.fullmatch("[0-9a-f]{8}", part)
+        four = parts[at : at + 4]
+        fours.append(numbers(bare[at : at + 4], 10))
+        if all(len(part) > 1 and part[0] == "0" for part in four):
+            fours.append(numbers(four, 8))
+        if all(len(part) <= 2 for part in four):
+            fours.append(numbers(four, 16))
+    whole += [int.from_bytes(bytes(four), "big") for four in fours if four]
+    whole += [int(part, 16) for part in parts if re.fullmatch("[0-9a-f]{8}", part)]
+    for part in bare:
+        whole += [n for n in numbers([part], 10, 1 << 32) if n >= 1 << 24]
+        if len(part) == 12:
+            padded = numbers([part[k : k + 3] for k in range(0, 12, 3)], 10)
+            whole += [int.from_bytes(bytes(padded), "big")] if padded else []
+    for size, top in ((2, 1 << 24), (3, 1 << 16)):
+        for at in range(len(bare) - size + 1):
+            head = numbers(bare[at : at + size - 1], 10)
+            rest = numbers([bare[at + size - 1]], 10, top)
+            if head and rest and rest[0] > 255:
+                whole.append(int.from_bytes(bytes(head), "big") << 8 * (5 - size) | rest[0])
+    found = [
+        ipaddress.IPv4Address(four)
+        for n in whole
+        for four in (n.to_bytes(4, "big"), n.to_bytes(4, "little"))
     ]
     for label in name.split("."):
         try:
@@ -2930,9 +2958,14 @@ def sandbox_addresses(
                     found = {"file": key, **result_addresses(result[1])}
             except (OSError, ValueError, AttributeError, RecursionError):
                 continue
+            # Kept for the next pass without our own addresses too.
+            found = {
+                "file": key,
+                **{kind: public_addresses(found.get(kind), own) for kind in out},
+            }
             read[entry.path] = found
             for kind in out:
-                for ip in public_addresses(found.get(kind), own):
+                for ip in found[kind]:
                     n, seen = out[kind].get(ip, (0, 0))
                     out[kind][ip] = [n + 1, max(seen, int(st.st_mtime))]
     return out, read
@@ -2953,7 +2986,7 @@ def cmd_sandbox_addresses(a) -> int:
     with K.confined_open(root, out, "w") as f:
         json.dump(found, f)
     with K.confined_open(root, cache, "w") as f:
-        os.fchmod(f.fileno(), 0o600)  # not yet without our own addresses
+        os.fchmod(f.fileno(), 0o600)
         json.dump(read, f)
     print(json.dumps({"sandbox_addresses": {k: len(v) for k, v in found.items()}}))
     return 0
