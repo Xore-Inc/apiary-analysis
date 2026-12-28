@@ -102,6 +102,12 @@ MAINTAINED = ("spamhaus-drop", "spamhaus-asndrop", "tor-exit")
 # What a maintained list withdrew, for the reputation page only.
 ENDED_INDEX = "apiary-knowledge-ioc-ended-v1"
 ENDED_KEEP_DAYS = 90
+# A maintained list that loses more than this share at once is not believed
+# until it is as short again this much later: every row it lost would read as
+# taken off by its publisher.
+SHRINK_SHARE = 1 / 3
+SHRINK_AGAIN_S = 12 * 3600
+SHRUNK_FILE = "shrunk.json"
 REP_INDEX = "apiary-knowledge-reputation-v1"
 META_INDEX = K.META_INDEX
 POLICIES = (
@@ -1113,10 +1119,44 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
     return dedupe(rows), [manifest_entry, events_entry], digest
 
 
+def shrunk(root: str, source: str, cur: str, prev: dict, rows: list[dict], files: list) -> str:
+    """How much of the version in use an answer has lost, when that is more than
+    a list loses at once; empty when all is well."""
+    try:
+        known = K.read_json(root, os.path.join(root, "upstream", source, cur, "iocs.json"))
+    except (OSError, ValueError):
+        return ""
+    before, now = ({(r["type"], r["value"]) for r in some} for some in (known, rows))
+    lost = len(before - now)
+    if lost > len(before) * SHRINK_SHARE:
+        return f"{lost} of {len(before)} rows are gone"
+    had = {f["name"]: f.get("rows") or 0 for f in prev.get("files", [])}
+    for f in files:
+        was = had.get(f["name"], 0)
+        if was - f.get("rows", 0) > was * SHRINK_SHARE:
+            return f"{f['name']} has {f.get('rows', 0)} rows, it had {was}"
+    return ""
+
+
+def refuse_shrunk(root: str, source: str, why: str) -> None:
+    """Refuses such an answer, until one a good while later is as short."""
+    path = os.path.join(root, "upstream", source, SHRUNK_FILE)
+    there = os.path.exists(K.confined(root, path))
+    if why:
+        first = parse_ts(str(read_json_file(K.confined(root, path)).get("at", ""))) if there else 0
+        if not first or time.time() - first < SHRINK_AGAIN_S:
+            if not first:
+                K.write_file(root, path, json.dumps({"at": now_s(), "why": why}).encode())
+            raise ValueError(f"{why}: refused unless a later answer is as short")
+    if there:
+        os.unlink(K.confined(root, path))
+
+
 def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
     d = FEEDS[source]
     raws: list[tuple[str, Resp]] = []
     published = ""
+    per_file: list[list[dict]] = []
     if d.get("misp"):
         rows, files, content_hash = fetch_misp(root, source, d)
         urls = [d["misp"] + "manifest.json"]
@@ -1139,7 +1179,8 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
         elif p == "dshield":
             rows = parse_dshield(texts[0])
         elif p == "spamhaus":
-            rows = parse_spamhaus("\n".join(texts))
+            per_file = [parse_spamhaus(text) for text in texts]
+            rows = [row for part in per_file for row in part]
         elif p == "asndrop":
             rows = parse_asndrop(texts[0])
         elif p == "feodo":
@@ -1162,6 +1203,8 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             }
             for u, r in raws
         ]
+        for f, part in zip(files, per_file, strict=False):
+            f["rows"] = len(part)
         content_hash = hashlib.sha256("".join(f["sha256"] for f in files).encode()).hexdigest()
     dropped = [r for r in rows if private_overlap(r, own)]
     rows = [r for r in rows if not private_overlap(r, own)]
@@ -1179,7 +1222,12 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             prev = K.read_manifest(root, os.path.join(root, "upstream", source, cur))
         except (OSError, ValueError):
             prev = {}
-        if prev.get("content_sha256") == content_hash:
+        unchanged = prev.get("content_sha256") == content_hash
+        if source in MAINTAINED:
+            refuse_shrunk(
+                root, source, "" if unchanged else shrunk(root, source, cur, prev, rows, files)
+            )
+        if unchanged:
             return cur + " (unchanged)"
     version = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
     sdir, vdir = K.version_dir(root, source, version)
@@ -3199,8 +3247,12 @@ def load(root: str, es, mode: str = "all") -> dict:
                     "must_not": [{"term": {"ioc_version": man["version"]}}],
                 }
             }
-            if ended_ok and source in MAINTAINED:
-                keep_ended(es, source, gone, man["version"])
+            report[source] = {"version": man["version"], "rows": n}
+            if source in MAINTAINED:
+                if ended_ok:
+                    keep_ended(es, source, gone, man["version"])
+                else:
+                    report[source]["ended"] = f"not kept: there is no index {ENDED_INDEX}"
             es.req(
                 "POST",
                 f"/{IOC_INDEX}/_delete_by_query?refresh=true&conflicts=proceed",
@@ -3212,7 +3264,6 @@ def load(root: str, es, mode: str = "all") -> dict:
                 f"/{META_INDEX}/_doc/{source}?refresh=true",
                 K.meta_doc(man, statuses.get(source), n),
             )
-            report[source] = {"version": man["version"], "rows": n}
         exdir = os.path.join(root, "reputation", "export")
         if rep_ok and os.path.isdir(K.confined(root, exdir)):
             for name in PROVIDERS:

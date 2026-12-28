@@ -666,7 +666,7 @@ def load_feeds(es, *sources):
             Path(vdir, "iocs.json").write_text(json.dumps(rows))
             K.write_manifest(d, vdir, {"source": source, "version": "v2"})
             K.switch_current(sdir, "v2")
-        urf.load(d, es, "feeds")
+        return urf.load(d, es, "feeds")
 
 
 def test_only_a_maintained_list_withdraws_and_its_rows_are_copied_before_they_go():
@@ -687,7 +687,8 @@ def test_only_a_maintained_list_withdraws_and_its_rows_are_copied_before_they_go
 
 def test_without_the_index_for_ended_rows_the_load_goes_on_and_copies_nothing():
     es = LoadEs(missing=(urf.ENDED_INDEX,))
-    load_feeds(es, "spamhaus-drop")
+    report = load_feeds(es, "spamhaus-drop")
+    assert urf.ENDED_INDEX in report["spamhaus-drop"]["ended"]
     paths = [path for path, _ in es.calls]
     assert "/_reindex" not in paths
     assert f"/{urf.IOC_INDEX}/_delete_by_query" in paths
@@ -1690,6 +1691,59 @@ def test_the_listed_networks_load_as_rows_of_their_own_kind(monkeypatch):
     doc = next(d for d in docs if d["value"] == "64500")
     assert (doc["type"], doc["source"], doc["verdict"]) == ("asn", "spamhaus-asndrop", "malicious")
     assert not {"network", "sha256", "domain", "ja3", "cert_sha1"} & set(doc)
+
+
+def _drop_lists(monkeypatch, *counts):
+    """The three files of spamhaus-drop with so many rows each."""
+    nets = [
+        [{"cidr": f"{8 + f}.{n // 200}.{n % 200}.0/24", "sblid": "SBL1"} for n in range(count)]
+        for f, count in enumerate(counts)
+    ]
+    bodies = {
+        url: "\n".join(map(json.dumps, rows)).encode()
+        for url, rows in zip(urf.FEEDS["spamhaus-drop"]["urls"], nets, strict=True)
+    }
+    monkeypatch.setattr(urf, "http_feed", lambda url, **k: urf.Resp(200, {}, bodies[url]))
+
+
+@pytest.mark.parametrize(
+    "short",
+    [(110, 60, 40), (80, 60, 40), (180, 60, 0)],
+)
+def test_a_list_that_is_suddenly_short_takes_nothing_off(monkeypatch, tmp_path, short):
+    root = str(tmp_path)
+
+    def fetch():
+        return urf.fetch_feed(root, "spamhaus-drop", frozenset(), "")
+
+    _drop_lists(monkeypatch, 180, 60, 40)
+    first = fetch()
+    held = tmp_path / "upstream" / "spamhaus-drop" / urf.SHRUNK_FILE
+    monkeypatch.setattr(urf, "now_s", lambda: "2026-12-01T00:00:00Z")
+    clock = [urf.parse_ts("2026-12-01T00:00:00Z")]
+    monkeypatch.setattr(urf.time, "time", lambda: clock[0])
+    _drop_lists(monkeypatch, *short)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="refused unless a later answer is as short"):
+            fetch()
+    assert K.current_version(root, "spamhaus-drop") == first
+    # The whole list is back: nothing is remembered.
+    _drop_lists(monkeypatch, 180, 60, 40)
+    assert fetch().endswith("(unchanged)") and not held.exists()
+    # As short twice, half a day apart: that is the list now.
+    _drop_lists(monkeypatch, *short)
+    with pytest.raises(ValueError):
+        fetch()
+    clock[0] += urf.SHRINK_AGAIN_S
+    assert not fetch().endswith("(unchanged)")
+    assert not held.exists()
+
+
+def test_a_list_may_lose_some_rows_at_once(monkeypatch, tmp_path):
+    _drop_lists(monkeypatch, 180, 60, 40)
+    urf.fetch_feed(str(tmp_path), "spamhaus-drop", frozenset(), "")
+    _drop_lists(monkeypatch, 150, 50, 30)
+    assert not urf.fetch_feed(str(tmp_path), "spamhaus-drop", frozenset(), "").endswith(")")
 
 
 def test_only_a_real_network_number_becomes_a_row():
