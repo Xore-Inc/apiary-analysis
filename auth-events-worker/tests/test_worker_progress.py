@@ -32,7 +32,7 @@ class Keycloak:
     """Answers a window newest first and cuts it at `max` without a word."""
 
     def __init__(self, events=()):
-        self.events = list(events)
+        self.events: list[dict] = list(events)
         self.calls: list[tuple[int, int]] = []
         self.fail_after: int | None = None
 
