@@ -122,7 +122,12 @@ load() { # load [--status-only]
 # The fleet's own addresses and domains (written by install-upstream-feeds.sh
 # from the stacks' .env files) are mounted so the ES-side step applies the same
 # "never look up our own" rule as the host-side one.
-own_mounts=(-v /etc/apiary/feeds-own-ips:/etc/apiary/feeds-own-ips:ro -v /etc/apiary/feeds-own-domains:/etc/apiary/feeds-own-domains:ro)
+# Only files that are there: Docker makes a folder of a missing one. Without the
+# address list the steps refuse to name anything.
+own_mounts=()
+for f in feeds-own-ips feeds-own-ips.extra feeds-own-domains; do
+  if [ -f "/etc/apiary/$f" ]; then own_mounts+=(-v "/etc/apiary/$f:/etc/apiary/$f:ro"); fi
+done
 
 rep_load() { # rep_load [--mode all|feeds|lookups|status]
   es_run apiary-knowledge-sync -v "$knowledge:/k:ro" -v "$bin:/opt/feeds:ro" "${own_mounts[@]}" \

@@ -72,16 +72,23 @@ rm -f "/tmp/apiary-sigma-image.$$"
 # our own fleet; the files are not secret but are not committed either.
 # /etc/apiary/feeds-own-ips.extra is the operator's own list (the VPS's public
 # addresses, which no stack on this host knows) and is never touched here.
+# A range stays a range (our whole prefix is ours); of this host's interfaces the
+# address, for IPv6 the /64 it changes in.
 own_ips=$({
-  ip -o addr show scope global | awk '{print $4}'
-  sudo -n sh -c 'cat /var/dockge/stacks/*/.env 2>/dev/null'
-} | sed -n -E 's/^(HONEYPOT_SELF_IPS|ES_HOME_NET|PUBLIC_IP)=(.*)$/\2/p;/^[0-9a-fA-F:.]+\/[0-9]+$/s#/.*##p' | tr ',' '\n' | sed 's/ //g; s#/.*##' | grep -E '^[0-9a-fA-F:.]+$' | sort -u || true)
+  ip -o addr show scope global | awk '{print $4}' | sed -E '/:/!s#/.*##; /:/s#/[0-9]+$#/64#'
+  sudo -n sh -c 'cat /var/dockge/stacks/*/.env 2>/dev/null' | sed -n -E 's/^(HONEYPOT_SELF_IPS|ES_HOME_NET|PUBLIC_IP)=(.*)$/\2/p'
+} | tr ',' '\n' | sed -E "s/[][ \"'!]//g" | grep -E '^[0-9a-fA-F:.]+(/[0-9]{1,3})?$' | sort -u || true)
+[ -n "$own_ips" ] || {
+  echo "no own address found: without the list no reputation lookup runs" >&2; exit 1
+}
 own_domains=$(sudo -n sh -c 'cat /var/dockge/stacks/*/.env 2>/dev/null' | sed -n -E 's/^(HONEYPOT_DOMAIN|KEYCLOAK_PUBLIC_DOMAIN|CANARY_PUBLIC_HOSTNAME)=(.*)$/\2/p' | grep -E '^[A-Za-z0-9.-]+\.[A-Za-z]+$' | tr 'A-Z' 'a-z' | sort -u || true)
-printf '%s\n' "$own_ips" >"/tmp/apiary-own-ips.$$"
-printf '%s\n' "$own_domains" >"/tmp/apiary-own-domains.$$"
-backup_install 0644 "/tmp/apiary-own-ips.$$" /etc/apiary/feeds-own-ips
-backup_install 0644 "/tmp/apiary-own-domains.$$" /etc/apiary/feeds-own-domains
-rm -f "/tmp/apiary-own-ips.$$" "/tmp/apiary-own-domains.$$"
+own_tmp=$(mktemp -d)
+printf '%s\n' "$own_ips" >"$own_tmp/ips"
+printf '%s\n' "$own_domains" >"$own_tmp/domains"
+backup_install 0644 "$own_tmp/ips" /etc/apiary/feeds-own-ips
+backup_install 0644 "$own_tmp/domains" /etc/apiary/feeds-own-domains
+rm -f "$own_tmp/ips" "$own_tmp/domains"
+rmdir "$own_tmp"
 
 for u in apiary-feeds-daily apiary-feeds-weekly apiary-sigma-run apiary-reputation-lookup; do
   backup_install 0644 "$here/$u.service" "$units/$u.service"

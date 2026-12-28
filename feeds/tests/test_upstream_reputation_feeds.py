@@ -10,10 +10,13 @@ import io
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location(
@@ -24,8 +27,10 @@ spec.loader.exec_module(urf)
 K = urf.K
 # Never the host's own-address files (#4172).
 urf.KEY_DIR = tempfile.mkdtemp(prefix="feeds-keys-")
+# Without an own list nothing is looked up.
+Path(urf.KEY_DIR, "feeds-own-ips").write_text("9.9.9.9\n")
 
-OWN = {"203.0.113.9", "9.9.9.9"}
+OWN = urf.networks("203.0.113.9,9.9.9.9")
 SHA = "ca076102fad87da50fd422d479fd2c8f0ed5ec8466b6d4282a36c99b236b7354"
 
 
@@ -1144,7 +1149,7 @@ def test_the_server_a_download_address_names_is_looked_up():
         else:
             os.environ["APIARY_OWN_IPS"] = old[1]
     assert data["candidates"] == [
-        {"type": "ip", "value": "8.8.4.9", "priority": 250},
+        {"type": "ip", "value": "8.8.4.9", "priority": 50},
         {"type": "ip", "value": "2001:4860:4860::8888", "priority": 50},
     ]
     # Downloads only: other decoys write the address they were asked for into
@@ -1236,3 +1241,160 @@ def test_candidates_takes_the_sandbox_addresses_from_that_file(monkeypatch):
         ]
     # The queue keeps the last entry it is given: it must be the highest and latest.
     assert got == [("8.8.4.21", 900, None), ("8.8.4.20", 100, 900), ("8.8.4.21", 900, 700)]
+
+
+RANGES = urf.networks("9.9.9.16/29, 2a00:1450:4001::/64")
+
+
+def test_a_range_of_ours_counts_whole_and_a_zone_is_refused():
+    for ours in ("9.9.9.18", "9.9.9.23", "2a00:1450:4001::7", "2A00:1450:4001:0::7"):
+        assert not urf.lookupable_ip(ours, RANGES), ours
+    assert urf.lookupable_ip("9.9.9.24", RANGES)
+    assert urf.lookupable_ip("2a00:1450:4001:1::7", RANGES)
+    # What stands behind the % is free text and would travel along.
+    assert not urf.lookupable_ip("2606:4700:4700::1111%eth0", RANGES)
+    server = urf.download_server("http://[2a00:1450:4001::7%25eth0]/x")
+    assert not server or not urf.lookupable_ip(server, RANGES)
+    assert urf.public_addresses(["2a00:1450:4001::7%eth0", "2606:4700:4700::1111%a"]) == []
+    # An IPv4 address of ours in an IPv6 form.
+    assert not urf.lookupable_ip("2002:909:912::1", RANGES)
+    assert not urf.lookupable_ip("2001:0:909:912::1", RANGES)
+    # One way of writing an address.
+    assert urf.public_address("2606:4700:4700:0::1111", RANGES) == "2606:4700:4700::1111"
+    # A list row inside a range of ours would mark us.
+    assert urf.private_overlap({"type": "ip", "value": "9.9.9.20"}, RANGES)
+
+
+def _own_dir(monkeypatch, tmp_path, content):
+    for name in ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS"):
+        monkeypatch.delenv(name, raising=False)
+    keys = tmp_path / "own"
+    keys.mkdir()
+    if content == "a folder":  # what Docker makes of a missing file
+        (keys / "feeds-own-ips").mkdir()
+    elif content is not None:
+        (keys / "feeds-own-ips").write_text(content)
+    monkeypatch.setattr(urf, "KEY_DIR", str(keys))
+
+
+@pytest.mark.parametrize("content", [None, "", "\n", "nonsense\n", "a folder"])
+def test_without_an_own_list_nothing_is_asked_and_it_says_so(
+    monkeypatch, tmp_path, capsys, content
+):
+    _own_dir(monkeypatch, tmp_path, content)
+    asked = []
+    monkeypatch.setattr(urf, "http", lambda *a, **k: asked.append(a))
+    monkeypatch.setattr(urf.K, "es_from_env", lambda: asked.append("store"))
+    cands = tmp_path / "cands.json"
+    cands.write_text(
+        json.dumps({"candidates": [{"type": "ip", "value": "8.8.8.8", "priority": 1}]})
+    )
+    root = tmp_path / "root"
+    root.mkdir()
+    assert urf.main(["lookup", "--root", str(root), "--candidates", str(cands)]) == 2
+    out = str(root / "c.json")
+    assert urf.main(["candidates", "--root", str(root), "--out", out]) == 2
+    assert asked == [] and not os.path.exists(out)
+    assert "nothing is looked up" in capsys.readouterr().err
+    rows = [json.loads(f.read_text()) for f in (root / "status").glob("*.json")]
+    assert {r["source"] for r in rows} == set(urf.PROVIDERS)
+    assert all(r["status"] == "failed" and "nothing is looked up" in r["last_error"] for r in rows)
+
+
+def test_without_our_own_domains_no_domain_is_asked_about():
+    assert not urf.lookupable_domain("evil.example.net", set())
+
+
+def test_one_source_gets_only_so_many_servers_in_and_weight_is_by_sources(monkeypatch, tmp_path):
+    flood = [(f"http://8.8.5.{i}/x", ["198.18.0.1"], 45) for i in range(60)]
+    flood += [(f"http://8.8.4.9/{i}", ["198.18.0.2"], 45) for i in range(5)]
+    flood += [("http://8.8.4.10/x", ["198.18.0.3", "198.18.0.4", "198.18.0.5"], 3)]
+
+    class Es(Composite):
+        def req(self, method, path, body):
+            aggs = body["aggs"]["v"]
+            if "composite" in aggs:
+                return super().req(method, path, body)
+            buckets = [
+                {
+                    "key": url,
+                    "doc_count": n,
+                    "from": {"buckets": [{"key": s, "doc_count": n} for s in sources]},
+                    "sources": {"value": len(sources)},
+                }
+                for url, sources, n in flood
+            ]
+            field = aggs["terms"]["field"]
+            return {"aggregations": {"v": {"buckets": buckets if field == "honeypot.url" else []}}}
+
+    monkeypatch.setattr(urf.K, "es_from_env", lambda: Es([]))
+    out = tmp_path / "candidates.json"
+    assert urf.main(["candidates", "--root", str(tmp_path), "--out", str(out)]) == 0
+    got = {c["value"]: c["priority"] for c in json.loads(out.read_text())["candidates"]}
+    assert sum(ip.startswith("8.8.5.") for ip in got) == urf.SERVERS_PER_SOURCE
+    assert (got["8.8.4.9"], got["8.8.4.10"]) == (50, 150)
+
+
+def test_a_sample_carries_only_so_many_addresses_and_a_pipe_holds_nothing(tmp_path, monkeypatch):
+    runs = tmp_path / "export"
+    runs.mkdir()
+    _run_file(runs, "many.json", [f"8.8.{n // 250}.{n % 250 + 1}" for n in range(300)])
+    _run_file(runs, "ours.json", ["9.9.9.9", "8.8.8.8"])
+    os.mkfifo(runs / "pipe.json")
+    try:
+        urf.read_result(str(runs), "pipe.json")
+    except OSError:
+        pass
+    out = tmp_path / "observed" / "sandbox-addresses.json"
+    out.parent.mkdir()
+    args = ["sandbox-addresses", "--out", str(out), str(runs)]
+    assert urf.main(args) == 0
+    first = json.loads(out.read_text())
+    # 20 of the many, and of the other file the one that is not ours.
+    assert len(first["carried"]) == urf.CARRIED_ADDRESSES + 1
+    assert "9.9.9.9" not in out.read_text()
+    cache = out.parent / urf.SANDBOX_CACHE
+    assert stat.S_IMODE(cache.stat().st_mode) == 0o600
+    # The next pass reads no file again that has not changed.
+    read = []
+    real = urf.read_result
+    monkeypatch.setattr(urf, "read_result", lambda d, name: read.append(name) or real(d, name))
+    assert urf.main(args) == 0
+    assert (json.loads(out.read_text()), read) == (first, [])
+    _run_file(runs, "ours.json", ["8.8.8.8", "8.8.4.4"])
+    assert urf.main(args) == 0
+    assert read == ["ours.json"] and "8.8.4.4" in out.read_text()
+
+
+def test_the_installer_keeps_ranges_and_stops_without_an_address(tmp_path):
+    text = (ROOT / "feeds" / "install-upstream-feeds.sh").read_text()
+    block = text[text.index("own_ips=$({") : text.index("own_domains=$(")]
+    tools = tmp_path / "bin"
+    tools.mkdir()
+
+    def run(addresses, settings):
+        for name, body in (("ip", addresses), ("sudo", settings)):
+            (tools / name).write_text(f"#!/bin/sh\ncat <<'X'\n{body}\nX\n")
+            (tools / name).chmod(0o755)
+        return subprocess.run(
+            ["bash", "-c", "set -euo pipefail\n" + block + "printf '%s' \"$own_ips\""],
+            env={"PATH": f"{tools}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+    got = run(
+        "2: e inet 8.8.4.5/24 scope global e\n2: e inet6 2a00:1450:4001::5/128 scope global",
+        'ES_HOME_NET="9.9.9.16/29, 9.9.9.40"\nPUBLIC_IP=9.9.9.41\nOTHER=1.1.1.1',
+    )
+    assert got.returncode == 0, got.stderr
+    assert set(got.stdout.split()) == {
+        "8.8.4.5",
+        "2a00:1450:4001::5/64",
+        "9.9.9.16/29",
+        "9.9.9.40",
+        "9.9.9.41",
+    }
+    assert urf.networks(",".join(got.stdout.split()))
+    assert run("", "OTHER=1").returncode == 1

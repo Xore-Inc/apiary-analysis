@@ -68,6 +68,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 import urllib.error
@@ -458,60 +459,92 @@ _NON_PUBLIC = [
         "2001:db8::/32",
         "64:ff9b::/96",
         "::ffff:0:0/96",
+        # An IPv4 address in an IPv6 form (6to4, Teredo): it can be one of ours.
+        "2002::/16",
+        "2001::/32",
     )
 ]
 
+# The fleet's own addresses, each a network: a range counts whole.
+Own = frozenset[ipaddress.IPv4Network | ipaddress.IPv6Network]
 
-def own_addresses(extra: str = "") -> set[str]:
+
+def networks(text: str) -> Own:
+    """The addresses and ranges in a comma separated text; anything else is
+    left out."""
+    out = set()
+    for part in text.split(","):
+        try:
+            out.add(ipaddress.ip_network(part.strip(), strict=False))
+        except ValueError:
+            continue
+    return frozenset(out)
+
+
+def is_own(ip, own: Own) -> bool:
+    return any(ip.version == net.version and ip in net for net in own)
+
+
+def own_file(name: str) -> tuple[str, str]:
+    """(content as one comma separated line, what is wrong with the file). A
+    file that is not there has no content; whether that is wrong, the caller
+    says."""
+    try:
+        with open(os.path.join(KEY_DIR, name), encoding="utf-8") as f:  # operator files
+            return f.read().replace("\n", ","), ""
+    except FileNotFoundError:
+        return "", ""
+    except (OSError, UnicodeDecodeError) as e:
+        return "", f"{name} cannot be read ({type(e).__name__})"
+
+
+OWN_FILES = ("feeds-own-ips", "feeds-own-ips.extra")
+
+
+def own_addresses(extra: str = "") -> Own:
     """The fleet's own addresses: HONEYPOT_SELF_IPS / ES_HOME_NET / PUBLIC_IP /
     APIARY_OWN_IPS (comma separated), /etc/apiary/feeds-own-ips and .extra."""
-    raw = (
-        ",".join(
-            os.environ.get(k, "")
-            for k in ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS")
-        )
-        + ","
-        + extra
-    )
+    names = ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS")
     # feeds-own-ips is written by install-upstream-feeds.sh (stacks' .env + this
     # host's addresses); feeds-own-ips.extra is the operator's own list (the VPS's
     # public addresses, ...) and is never overwritten.
-    for name in ("feeds-own-ips", "feeds-own-ips.extra"):
-        try:
-            with open(os.path.join(KEY_DIR, name), encoding="utf-8") as f:  # operator files
-                raw += "," + f.read().replace("\n", ",")
-        except OSError:
-            pass
-    out = set()
-    for part in raw.split(","):
-        part = part.strip().split("/")[0]
-        try:
-            out.add(str(ipaddress.ip_address(part)))
-        except ValueError:
-            continue
-    return out
+    files = [own_file(name)[0] for name in OWN_FILES]
+    return networks(",".join([*(os.environ.get(k, "") for k in names), extra, *files]))
+
+
+def own_problem() -> str:
+    """Why nothing may be asked about: without the list of our own addresses
+    nobody can say that an address is not ours. Empty when all is well."""
+    problems = [problem for _, problem in map(own_file, OWN_FILES) if problem]
+    if not problems and not own_addresses():
+        problems = ["there is no list of our own addresses"]
+    if problems:
+        return f"nothing is looked up: {'; '.join(problems)} (feeds/install-upstream-feeds.sh writes it to {KEY_DIR})"
+    return ""
 
 
 def own_domains() -> set[str]:
-    raw = os.environ.get("APIARY_OWN_DOMAINS", "")
-    try:
-        with open(
-            os.path.join(KEY_DIR, "feeds-own-domains"), encoding="utf-8"
-        ) as f:  # operator file
-            raw += "," + f.read().replace("\n", ",")
-    except OSError:
-        pass
+    raw = os.environ.get("APIARY_OWN_DOMAINS", "") + "," + own_file("feeds-own-domains")[0]
     return {d.strip().lower().strip(".") for d in raw.split(",") if d.strip()}
 
 
-def lookupable_ip(text: str, own: set[str]) -> bool:
+def public_address(text: str, own: Own) -> str | None:
+    """An address that may be asked about, as it is always written; None for
+    one of ours, a private or reserved one, one with a zone (what stands behind
+    the % is free text) and anything that is no address."""
     try:
         ip = ipaddress.ip_address(text.strip())
     except ValueError:
-        return False
-    if str(ip) in own or ip.is_multicast or ip.is_unspecified:
-        return False
-    return not any(ip in net for net in _NON_PUBLIC if net.version == ip.version)
+        return None
+    if getattr(ip, "scope_id", None) is not None or ip.is_multicast or ip.is_unspecified:
+        return None
+    if is_own(ip, own) or any(ip in net for net in _NON_PUBLIC if net.version == ip.version):
+        return None
+    return str(ip)
+
+
+def lookupable_ip(text: str, own: Own) -> bool:
+    return public_address(text, own) is not None
 
 
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -535,6 +568,8 @@ INTERNAL_TLDS = {
 
 
 def lookupable_domain(text: str, owns: set[str]) -> bool:
+    if not owns:  # nobody can say that it is not ours
+        return False
     d = text.strip().lower().strip(".")
     if not DOMAIN.match(d) or d.rsplit(".", 1)[-1] in INTERNAL_TLDS:
         return False
@@ -546,7 +581,7 @@ def lookupable_domain(text: str, owns: set[str]) -> bool:
     return not any(d == o or d.endswith("." + o) for o in owns)
 
 
-def lookupable(itype: str, value: str, own: set[str], domains: set[str]) -> bool:
+def lookupable(itype: str, value: str, own: Own, domains: set[str]) -> bool:
     if itype == "ip":
         return lookupable_ip(value, own)
     if itype == "sha256":
@@ -831,7 +866,7 @@ def dedupe(rows: list[dict]) -> list[dict]:
     return out
 
 
-def private_overlap(row: dict, own: set[str]) -> bool:
+def private_overlap(row: dict, own: Own) -> bool:
     """A feed row that covers a private range or one of the fleet's own
     addresses is dropped: it would mark the fleet itself."""
     if row["type"] not in ("ip", "cidr"):
@@ -842,11 +877,7 @@ def private_overlap(row: dict, own: set[str]) -> bool:
         return True
     if any(net.overlaps(p) for p in _NON_PUBLIC if p.version == net.version):
         return True
-    return any(
-        ipaddress.ip_address(a) in net
-        for a in own
-        if ipaddress.ip_address(a).version == net.version
-    )
+    return any(net.overlaps(mine) for mine in own if mine.version == net.version)
 
 
 # ---- fetch ------------------------------------------------------------------
@@ -940,7 +971,7 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
     return dedupe(rows), [manifest_entry, events_entry], digest
 
 
-def fetch_feed(root: str, source: str, own: set[str], abusech_key_path: str) -> str:
+def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
     d = FEEDS[source]
     raws: list[tuple[str, Resp]] = []
     published = ""
@@ -1994,7 +2025,7 @@ def enqueue(
     db,
     candidates: list[dict],
     ts: float,
-    own: set[str],
+    own: Own,
     domains: set[str],
     only: set[str] | None,
 ) -> int:
@@ -2121,7 +2152,7 @@ def do_lookup(
     value: str,
     key: str | None,
     ts: float,
-    own: set[str],
+    own: Own,
     domains: set[str],
 ) -> tuple[str, dict | None, Resp | None]:
     """One lookup. Returns (outcome, doc, response): ok, rate, auth, retry, skip."""
@@ -2468,8 +2499,32 @@ def write_lookup_status(root: str, name: str, row: dict) -> None:
     os.replace(K.confined(root, path + ".tmp"), K.confined(root, path))
 
 
+def refused_without_own_list(root: str | None = None, only: set[str] | None = None) -> bool:
+    """Says that nothing is asked, on the job's output and at every provider."""
+    why = own_problem()
+    if not why:
+        if not own_domains():
+            print("no list of our own domains: no domain is looked up", file=sys.stderr)
+        return False
+    print(why, file=sys.stderr)
+    for name in PROVIDERS if root else ():
+        if not only or name in only:
+            row = {
+                "owner": "reputation",
+                "kind": "lookup",
+                "source": name,
+                "status": "failed",
+                "last_attempt_at": now_s(),
+                "last_error": why,
+            }
+            write_lookup_status(root, name, row)
+    return True
+
+
 def cmd_lookup(a) -> int:
     only = set(a.only.split(",")) if a.only else None
+    if refused_without_own_list(a.root, only):
+        return 2
     rep = lookup_pass(
         a.root,
         a.candidates,
@@ -2502,6 +2557,13 @@ SANDBOX_FILE = "sandbox-addresses.json"
 # is taken to be a scanning sample's targets or the guest system's own traffic,
 # neither of them hosts the sample depends on.
 SCAN_ADDRESSES = 20
+# What a file carries is written by whoever made it: at most this many of its
+# addresses, so that one sample does not fill the small budgets.
+CARRIED_ADDRESSES = 20
+# At most this many download servers for one source address in a pass, for the
+# same reason: a session can name any number of them.
+SERVERS_PER_SOURCE = 10
+SANDBOX_CACHE = "sandbox-addresses-cache.json"
 SANDBOX_RESULT_MAX = 32 << 20
 SANDBOX_DAYS = 30
 
@@ -2518,18 +2580,51 @@ def download_server(url: str) -> str | None:
         return None
 
 
-def public_addresses(values) -> set[str]:
-    """The public addresses among `values`; anything else is left out."""
+def public_addresses(values, own: Own = frozenset()) -> list[str]:
+    """The public addresses among `values`, each once and in their order."""
     if not isinstance(values, list):
-        return set()
-    return {str(v).strip() for v in values if lookupable_ip(str(v), set())}
+        return []
+    found = (public_address(str(v), own) for v in values)
+    return list(dict.fromkeys(ip for ip in found if ip))
 
 
-def sandbox_addresses(dirs: list[str], now: float) -> dict[str, dict[str, list]]:
+def read_result(d: str, name: str) -> tuple[os.stat_result, dict] | None:
+    """One sandbox result file. The folder belongs to the sandbox, this runs as
+    root: only a plain file is opened, what was opened is what is checked, and a
+    pipe put in its place does not hold the job."""
+    fd = os.open(
+        os.path.join(d, os.path.basename(name)),
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+    )
+    with open(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SANDBOX_RESULT_MAX:
+            return None
+        data = f.read(SANDBOX_RESULT_MAX + 1)
+    if len(data) > SANDBOX_RESULT_MAX:
+        return None
+    return st, json.loads(data)
+
+
+def result_addresses(run: dict) -> dict[str, list[str]]:
+    carried = public_addresses((run.get("iocs") or {}).get("static_remote_ips"))
+    contacted = public_addresses((run.get("network_summary") or {}).get("remote_ips"))
+    return {
+        "carried": carried[:CARRIED_ADDRESSES],
+        "contacted": contacted if len(contacted) <= SCAN_ADDRESSES else [],
+    }
+
+
+def sandbox_addresses(
+    dirs: list[str], now: float, own: Own = frozenset(), known: dict | None = None
+) -> tuple[dict[str, dict[str, list]], dict]:
     """The public addresses the sandbox result files of the last days name, with
     the number of runs naming each and the newest of those files' times. Only
-    addresses and these two figures leave this function."""
+    addresses and these two figures leave this function. `known` is what the
+    last pass read, by file with its time and size; the second value is that for
+    the next one."""
     out: dict[str, dict[str, list]] = {kind: {} for kind, _ in SANDBOX_ADDRESSES}
+    read: dict = {}
     for d in dirs:
         try:
             entries = sorted(os.scandir(d), key=lambda x: x.name)
@@ -2540,31 +2635,47 @@ def sandbox_addresses(dirs: list[str], now: float) -> dict[str, dict[str, list]]
             if not entry.name.endswith(".json") or entry.name == "status.json":
                 continue
             try:
-                if not entry.is_file(follow_symlinks=False):
-                    continue
                 st = entry.stat(follow_symlinks=False)
-                if st.st_mtime < now - SANDBOX_DAYS * 86400 or st.st_size > SANDBOX_RESULT_MAX:
+                if not stat.S_ISREG(st.st_mode) or st.st_mtime < now - SANDBOX_DAYS * 86400:
                     continue
-                with K.confined_open(d, entry.path) as f:
-                    run = json.load(f)
-                carried = public_addresses((run.get("iocs") or {}).get("static_remote_ips"))
-                contacted = public_addresses((run.get("network_summary") or {}).get("remote_ips"))
+                key = [st.st_mtime_ns, st.st_size]
+                before = (known or {}).get(entry.path)
+                if isinstance(before, dict) and before.get("file") == key:
+                    found = before
+                else:
+                    result = read_result(d, entry.name)
+                    if result is None:
+                        continue
+                    st = result[0]
+                    key = [st.st_mtime_ns, st.st_size]
+                    found = {"file": key, **result_addresses(result[1])}
             except (OSError, ValueError, AttributeError, RecursionError):
                 continue
-            if len(contacted) > SCAN_ADDRESSES:
-                contacted = set()
-            for kind, ips in (("carried", carried), ("contacted", contacted)):
-                for ip in ips:
+            read[entry.path] = found
+            for kind in out:
+                for ip in public_addresses(found.get(kind), own):
                     n, seen = out[kind].get(ip, (0, 0))
                     out[kind][ip] = [n + 1, max(seen, int(st.st_mtime))]
-    return out
+    return out, read
 
 
 def cmd_sandbox_addresses(a) -> int:
-    found = sandbox_addresses(a.dirs, time.time())
     out = os.path.abspath(a.out)
-    with K.confined_open(os.path.dirname(out), out, "w") as f:
+    root = os.path.dirname(out)
+    cache = os.path.join(root, SANDBOX_CACHE)
+    try:
+        with K.confined_open(root, cache) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    found, read = sandbox_addresses(
+        a.dirs, time.time(), own_addresses(), known if isinstance(known, dict) else {}
+    )
+    with K.confined_open(root, out, "w") as f:
         json.dump(found, f)
+    with K.confined_open(root, cache, "w") as f:
+        os.fchmod(f.fileno(), 0o600)  # not yet without our own addresses
+        json.dump(read, f)
     print(json.dumps({"sandbox_addresses": {k: len(v) for k, v in found.items()}}))
     return 0
 
@@ -2607,6 +2718,8 @@ def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], 
 
 
 def cmd_candidates(a) -> int:
+    if refused_without_own_list():
+        return 2
     es = K.es_from_env()
     own, domains = own_addresses(), own_domains()
     base = {
@@ -2674,7 +2787,11 @@ def cmd_candidates(a) -> int:
             "aggs": {
                 "v": {
                     "terms": {"field": "honeypot.url", "size": a.urls},
-                    "aggs": {"last": {"max": {"field": "@timestamp"}}},
+                    "aggs": {
+                        "last": {"max": {"field": "@timestamp"}},
+                        "from": {"terms": {"field": "source.ip", "size": 10}},
+                        "sources": {"cardinality": {"field": "source.ip"}},
+                    },
                 }
             },
         },
@@ -2712,12 +2829,25 @@ def cmd_candidates(a) -> int:
             cands.append({"type": "domain", "value": v, "priority": b["doc_count"]})
     # The servers downloads are fetched from (APIARY#4541): few, and worth more
     # than a scanner, like a captured payload. Last, so their priority holds.
+    # They weigh by how many sources named them, not by how often one did, and
+    # one source gets only so many of them in.
+    named: dict[str, set[str]] = {}
+    namers: dict[str, set[str]] = {}
     servers: dict[str, int] = {}
     seen: dict[str, float] = {}  # when each of them was named last
     for b in urls.get("aggregations", {}).get("v", {}).get("buckets", []):
         ip = download_server(str(b["key"]))
         if ip and lookupable_ip(ip, own):
-            servers[ip] = servers.get(ip, 0) + b["doc_count"] * 50
+            sources = [str(x["key"]) for x in (b.get("from") or {}).get("buckets", [])] or [""]
+            for source in sources:
+                of_source = named.setdefault(source, set())
+                if len(of_source) < SERVERS_PER_SOURCE:
+                    of_source.add(ip)
+            if not any(ip in named[source] for source in sources):
+                continue
+            namers.setdefault(ip, set()).update(sources)
+            many = int((b.get("sources") or {}).get("value") or 1)
+            servers[ip] = max(servers.get(ip, 0), 50 * max(many, len(namers[ip])))
             seen[ip] = max(seen.get(ip, 0), ((b.get("last") or {}).get("value") or 0) / 1000)
     # What detonated samples carry or tried to reach, as `sandbox-addresses`
     # wrote it: this job never sees a result document.
