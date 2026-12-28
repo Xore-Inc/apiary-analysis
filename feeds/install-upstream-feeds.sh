@@ -79,11 +79,14 @@ own_ips=$({
   sudo -n sh -c 'cat /var/dockge/stacks/*/.env 2>/dev/null' | sed -n -E 's/^(HONEYPOT_SELF_IPS|ES_HOME_NET|PUBLIC_IP)=(.*)$/\2/p'
 } | tr ',' '\n' | sed -E "s/[][ \"'!]//g" | grep -E '^[0-9a-fA-F:.]+(/[0-9]{1,3})?$' | sort -u || true)
 # At least one public address, here or in the operator's own list.
-{ printf '%s\n' "$own_ips"; sudo -n cat /etc/apiary/feeds-own-ips.extra 2>/dev/null || true; } |
+{
+  printf '%s\n' "$own_ips"
+  sudo -n cat /etc/apiary/feeds-own-ips.extra 2>/dev/null || true
+} |
   grep -E '^[[:space:]]*([23][0-9a-fA-F]{3}:|[0-9]+\.[0-9.]+)' |
   grep -vE '^[[:space:]]*(0|10|127|169\.254|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.' >/dev/null || {
-  echo "no own public address found: without one in the list no reputation lookup runs" >&2; exit 1
-}
+    echo "no own public address found: without one in the list no reputation lookup runs" >&2; exit 1
+  }
 own_domains=$(sudo -n sh -c 'cat /var/dockge/stacks/*/.env 2>/dev/null' | sed -n -E 's/^(HONEYPOT_DOMAIN|KEYCLOAK_PUBLIC_DOMAIN|CANARY_PUBLIC_HOSTNAME)=(.*)$/\2/p' | grep -E '^[A-Za-z0-9.-]+\.[A-Za-z]+$' | tr 'A-Z' 'a-z' | sort -u || true)
 own_tmp=$(mktemp -d)
 printf '%s\n' "$own_ips" >"$own_tmp/ips"
