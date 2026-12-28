@@ -89,6 +89,13 @@ K = _sibling()
 USER_AGENT = "apiary-reputation-feeds/1"
 KEY_DIR = "/etc/apiary"
 IOC_INDEX = K.IOC_INDEX
+# #4706: lists whose maintainer takes an entry off when it is no longer true.
+# Being on one is a current statement, and leaving it is a withdrawal. Every
+# other list drops its entries by age, so there neither says anything.
+MAINTAINED = ("spamhaus-drop", "spamhaus-asndrop", "tor-exit")
+# What a maintained list withdrew, for the reputation page only.
+ENDED_INDEX = "apiary-knowledge-ioc-ended-v1"
+ENDED_KEEP_DAYS = 90
 REP_INDEX = "apiary-knowledge-reputation-v1"
 META_INDEX = K.META_INDEX
 POLICIES = (
@@ -1118,6 +1125,16 @@ def _clip(text, n=300):
     return str(text or "")[:n]
 
 
+def provider_time(text) -> str:
+    """A provider's own time as UTC, or "" for none, a malformed one or one in the future."""
+    try:
+        at = dt.datetime.fromisoformat(str(text or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    ts = (at if at.tzinfo else at.replace(tzinfo=dt.UTC)).timestamp()
+    return iso(ts) if 0 < ts <= time.time() + 86400 else ""
+
+
 def _verdict_from_counts(mal: int, susp: int, harmless: int) -> str:
     if mal >= 5:
         return "malicious"
@@ -1138,9 +1155,16 @@ def _doc(
     cves=None,
     reference: str = "",
     details=None,
+    seen_at="",
+    published_at="",
 ) -> dict:
+    """seen_at: when the provider itself last saw the indicator at work;
+    published_at: when what it says was published. Neither is the time we asked
+    (#4706): a new answer with an old sighting is not a new sighting."""
     return {
         "found": found,
+        "seen_at": provider_time(seen_at),
+        "published_at": provider_time(published_at),
         "verdict": verdict,
         "score": score,
         "summary": _clip(summary, 480),
@@ -1182,6 +1206,7 @@ def p_abuseipdb(itype, value, r: Resp):
             "usage_type": d.get("usageType"),
             "max_age_days": 90,
         },
+        seen_at=d.get("lastReportedAt"),
     )
 
 
@@ -1233,6 +1258,9 @@ def p_otx(itype, value, r: Resp):
             "asn": _clip(j.get("asn"), 80),
             "indicator_kind": kind,
         },
+        published_at=max(
+            (str(p.get("created") or "") for p in (info.get("pulses") or [])), default=""
+        ),
     )
 
 
@@ -1279,6 +1307,7 @@ def p_crowdsec(itype, value, r: Resp):
             "first_seen": ((j.get("history") or {}).get("first_seen")),
             "last_seen": ((j.get("history") or {}).get("last_seen")),
         },
+        seen_at=(j.get("history") or {}).get("last_seen"),
     )
 
 
@@ -1314,6 +1343,7 @@ def p_greynoise(itype, value, r: Resp):
             "name": _clip(j.get("name"), 120),
             "last_seen": j.get("last_seen"),
         },
+        seen_at=j.get("last_seen"),
     )
 
 
@@ -1437,6 +1467,7 @@ def p_pulsedive(itype, value, r: Resp):
             "feeds": feeds[:10],
             "seen": j.get("stamp_seen"),
         },
+        seen_at=j.get("stamp_seen"),
     )
 
 
@@ -2150,7 +2181,7 @@ def do_lookup(
             doc = spec["parse"](itype, value, r)
         except (ValueError, KeyError, TypeError, AttributeError):
             return "retry", None, r
-        return "ok", doc, r
+        return "ok", {**doc, "source_version": spec["api"]}, r
     return "retry", None, r
 
 
@@ -2363,7 +2394,7 @@ def export_cache(root: str, db, ts: float) -> dict[str, int]:
     out = os.path.join(root, "reputation", "export")
     os.makedirs(K.confined(root, out), exist_ok=True)
     counts: dict[str, int] = {}
-    for name, spec in PROVIDERS.items():
+    for name in PROVIDERS:
         path = os.path.join(out, f"{name}.jsonl")
         n = 0
         with K.confined_open(root, path + ".tmp", "w") as f:
@@ -2379,7 +2410,8 @@ def export_cache(root: str, db, ts: float) -> dict[str, int]:
                         "indicator_type": itype,
                         "looked_up_at": iso(looked),
                         "expires_at": iso(expires),
-                        "source_version": spec["api"],
+                        # An answer stored without its version (before #94) has none.
+                        "source_version": d.get("source_version", ""),
                         "pulse_ids": [x["id"] for x in d.get("pulses") or []],
                         "pulse_names": [x.get("name", "") for x in d.get("pulses") or []],
                     }
@@ -2627,6 +2659,41 @@ def require(es, indices) -> bool:
         return False
 
 
+def keep_ended(es, source: str, gone: dict, version: str) -> None:
+    """Copies the rows a maintained list took off to an index of their own, with
+    the time, before the load deletes them (#4706). They match nothing any more.
+    A row that is listed again stays here; the reader lets the listing win."""
+    es.req(
+        "POST",
+        "/_reindex?refresh=true",
+        {
+            "conflicts": "proceed",
+            "source": {"index": IOC_INDEX, "query": gone},
+            "dest": {"index": ENDED_INDEX},
+            "script": {
+                "source": "ctx._source.ended_at = params.at; ctx._source.ended_in = params.version",
+                "params": {"at": now_s(), "version": version},
+            },
+        },
+        timeout=1800,
+    )
+    es.req(
+        "POST",
+        f"/{ENDED_INDEX}/_delete_by_query?refresh=true&conflicts=proceed",
+        {
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"source": source}},
+                        {"range": {"ended_at": {"lt": f"now-{ENDED_KEEP_DAYS}d"}}},
+                    ]
+                }
+            }
+        },
+        timeout=1800,
+    )
+
+
 def load(root: str, es, mode: str = "all") -> dict:
     """mode: all, feeds (the indicator catalog), lookups (the lookup results) or
     status (freshness rows only). Enrich policies are executed for what changed."""
@@ -2637,6 +2704,7 @@ def load(root: str, es, mode: str = "all") -> dict:
         if st.get("owner") == "reputation"
     }
     ioc_ok = mode in ("all", "feeds") and require(es, (IOC_INDEX,))
+    ended_ok = ioc_ok and require(es, (ENDED_INDEX,))
     rep_ok = mode in ("all", "lookups") and require(es, (REP_INDEX,))
     if mode != "status":
         for source in FEEDS:
@@ -2645,19 +2713,22 @@ def load(root: str, es, mode: str = "all") -> dict:
                 continue
             man = K.read_manifest(root, fdir)
             rows = K.read_json(root, os.path.join(fdir, "iocs.json"))
+            if source in MAINTAINED:
+                rows = [{**r, "maintained": True} for r in rows]
             n = es.bulk(IOC_INDEX, K.ioc_docs(rows, source, man["version"]))
             es.req("POST", f"/{IOC_INDEX}/_refresh")
+            gone = {
+                "bool": {
+                    "filter": [{"term": {"source": source}}],
+                    "must_not": [{"term": {"ioc_version": man["version"]}}],
+                }
+            }
+            if ended_ok and source in MAINTAINED:
+                keep_ended(es, source, gone, man["version"])
             es.req(
                 "POST",
                 f"/{IOC_INDEX}/_delete_by_query?refresh=true&conflicts=proceed",
-                {
-                    "query": {
-                        "bool": {
-                            "filter": [{"term": {"source": source}}],
-                            "must_not": [{"term": {"ioc_version": man["version"]}}],
-                        }
-                    }
-                },
+                {"query": gone},
                 timeout=1800,
             )
             es.req(
