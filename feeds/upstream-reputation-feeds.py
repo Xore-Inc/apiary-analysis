@@ -465,33 +465,66 @@ _NON_PUBLIC = [
     )
 ]
 
+# What is given out for use on the Internet; every other IPv6 address is some
+# other writing of an IPv4 one or not reached from outside.
+GLOBAL_IPV6 = ipaddress.ip_network("2000::/3")
+
 # The fleet's own addresses, each a network: a range counts whole.
 Own = frozenset[ipaddress.IPv4Network | ipaddress.IPv6Network]
 
 
-def networks(text: str) -> Own:
-    """The addresses and ranges in a comma separated text; anything else is
-    left out."""
-    out = set()
-    for part in text.split(","):
-        try:
-            out.add(ipaddress.ip_network(part.strip(), strict=False))
-        except ValueError:
-            continue
-    return frozenset(out)
+def networks(text: str, where: str = "") -> tuple[Own, list[str]]:
+    """The addresses and ranges in a list (commas, blanks or lines between them,
+    `#` starts a comment), and where an entry is neither. The entry itself is
+    never named: it may be one of ours."""
+    out, bad = set(), []
+    for number, line in enumerate(text.removeprefix("\ufeff").splitlines(), 1):
+        # Our settings write a list as `[!192.0.2.1, "198.51.100.0/24"]` too.
+        for part in re.split(r"[\s,]+", re.sub(r"[][\"'!]", "", line.split("#", 1)[0])):
+            try:
+                if part:
+                    out.add(ipaddress.ip_network(part, strict=False))
+            except ValueError:
+                bad.append(f"{where} line {number} is neither an address nor a range")
+    return frozenset(out), bad
 
 
 def is_own(ip, own: Own) -> bool:
     return any(ip.version == net.version and ip in net for net in own)
 
 
+def carried(ip) -> list:
+    """The IPv4 addresses an IPv6 address may carry: its last 32 bits (ISATAP,
+    NAT64, mapped), and those of 6to4 and Teredo."""
+    if ip.version == 4:
+        return []
+    n = int(ip)
+    inside = [n & 0xFFFFFFFF]
+    if n >> 112 == 0x2002:
+        inside.append(n >> 80 & 0xFFFFFFFF)
+    if n >> 96 == 0x20010000:
+        inside += [n >> 64 & 0xFFFFFFFF, ~n & 0xFFFFFFFF]
+    return [ipaddress.IPv4Address(part) for part in inside]
+
+
+def is_ours(ip, own: Own) -> bool:
+    """Ours as it is, or as the IPv4 address inside an IPv6 one."""
+    return any(is_own(one, own) for one in [ip, *carried(ip)])
+
+
+def is_public(net) -> bool:
+    """Whether a network holds addresses that are reached from outside."""
+    if net.version == 6 and not net.overlaps(GLOBAL_IPV6):
+        return False
+    return not any(net.version == n.version and net.subnet_of(n) for n in _NON_PUBLIC)
+
+
 def own_file(name: str) -> tuple[str, str]:
-    """(content as one comma separated line, what is wrong with the file). A
-    file that is not there has no content; whether that is wrong, the caller
-    says."""
+    """(content, what is wrong with the file). A file that is not there has no
+    content; whether that is wrong, the caller says."""
     try:
         with open(os.path.join(KEY_DIR, name), encoding="utf-8") as f:  # operator files
-            return f.read().replace("\n", ","), ""
+            return f.read(), ""
     except FileNotFoundError:
         return "", ""
     except (OSError, UnicodeDecodeError) as e:
@@ -501,31 +534,56 @@ def own_file(name: str) -> tuple[str, str]:
 OWN_FILES = ("feeds-own-ips", "feeds-own-ips.extra")
 
 
-def own_addresses(extra: str = "") -> Own:
+OWN_SETTINGS = ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS")
+
+
+def own_lists() -> tuple[Own, list[str]]:
     """The fleet's own addresses: HONEYPOT_SELF_IPS / ES_HOME_NET / PUBLIC_IP /
-    APIARY_OWN_IPS (comma separated), /etc/apiary/feeds-own-ips and .extra."""
-    names = ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS")
+    APIARY_OWN_IPS, /etc/apiary/feeds-own-ips and .extra; and what is wrong with
+    them."""
     # feeds-own-ips is written by install-upstream-feeds.sh (stacks' .env + this
     # host's addresses); feeds-own-ips.extra is the operator's own list (the VPS's
     # public addresses, ...) and is never overwritten.
-    files = [own_file(name)[0] for name in OWN_FILES]
-    return networks(",".join([*(os.environ.get(k, "") for k in names), extra, *files]))
+    known, problems = set(), []
+    for name in OWN_SETTINGS:
+        nets, bad = networks(os.environ.get(name, ""), name)
+        known |= nets
+        problems += bad
+    for name in OWN_FILES:
+        text, problem = own_file(name)
+        nets, bad = networks(text, name)
+        known |= nets
+        problems += [problem] if problem else bad
+    return frozenset(known), problems
+
+
+def own_addresses() -> Own:
+    return own_lists()[0]
 
 
 def own_problem() -> str:
-    """Why nothing may be asked about: without the list of our own addresses
-    nobody can say that an address is not ours. Empty when all is well."""
-    problems = [problem for _, problem in map(own_file, OWN_FILES) if problem]
-    if not problems and not own_addresses():
-        problems = ["there is no list of our own addresses"]
+    """Why nothing may be asked about: without the list of our own addresses,
+    or with an entry in it that nobody can read, nobody can say that an address
+    is not ours. Empty when all is well."""
+    own, problems = own_lists()
+    if not problems and not any(map(is_public, own)):
+        problems = ["there is no public address in the list of our own addresses"]
     if problems:
         return f"nothing is looked up: {'; '.join(problems)} (feeds/install-upstream-feeds.sh writes it to {KEY_DIR})"
     return ""
 
 
 def own_domains() -> set[str]:
-    raw = os.environ.get("APIARY_OWN_DOMAINS", "") + "," + own_file("feeds-own-domains")[0]
-    return {d.strip().lower().strip(".") for d in raw.split(",") if d.strip()}
+    """Our own domains. A list with an entry that is no domain name counts as
+    no list: a misspelled one would match nothing and let the name through."""
+    raw = (
+        os.environ.get("APIARY_OWN_DOMAINS", "")
+        + "\n"
+        + own_file("feeds-own-domains")[0].removeprefix("\ufeff")
+    )
+    names = re.split(r"[\s,]+", re.sub(r"#.*", "", raw))
+    known = {d.lower().removeprefix("*.").strip(".") for d in names if d}
+    return known if all(map(DOMAIN.match, known)) else set()
 
 
 def public_address(text: str, own: Own) -> str | None:
@@ -538,7 +596,9 @@ def public_address(text: str, own: Own) -> str | None:
         return None
     if getattr(ip, "scope_id", None) is not None or ip.is_multicast or ip.is_unspecified:
         return None
-    if is_own(ip, own) or any(ip in net for net in _NON_PUBLIC if net.version == ip.version):
+    if is_ours(ip, own) or any(ip in net for net in _NON_PUBLIC if net.version == ip.version):
+        return None
+    if ip.version == 6 and ip not in GLOBAL_IPV6:
         return None
     return str(ip)
 
@@ -567,7 +627,38 @@ INTERNAL_TLDS = {
 }
 
 
-def lookupable_domain(text: str, owns: set[str]) -> bool:
+def written_in(name: str) -> list:
+    """The addresses a name writes out, as providers name their lines: four
+    numbers in either order, eight hex digits, or an IPv6 address with dashes.
+    The same rule as apiary-backend's run_exports/handoff.rs; both read
+    tests/own-name-vectors.json."""
+    found = []
+    parts = re.split(r"[._-]", name)
+    for at in range(len(parts) - 3):
+        four = [re.sub(r"^[a-z]+", "", part) for part in parts[at : at + 4]]
+        if all(re.fullmatch(r"[0-9]{1,3}", n) and int(n) < 256 for n in four):
+            numbers = bytes(map(int, four))
+            found += [ipaddress.IPv4Address(numbers), ipaddress.IPv4Address(numbers[::-1])]
+    found += [
+        ipaddress.IPv4Address(int(part, 16)) for part in parts if re.fullmatch("[0-9a-f]{8}", part)
+    ]
+    for label in name.split("."):
+        try:
+            found.append(ipaddress.IPv6Address(label.replace("-", ":")))
+        except ValueError:
+            continue
+    return found
+
+
+def names_us(name: str, owns: set[str], own: Own) -> bool:
+    """Whether a name is ours, or says one of our names or addresses: whoever
+    asks our DNS decoy chooses the name."""
+    if any(f".{o}." in f".{name}." for o in owns):
+        return True
+    return any(is_ours(ip, own) for ip in written_in(name))
+
+
+def lookupable_domain(text: str, owns: set[str], own: Own) -> bool:
     if not owns:  # nobody can say that it is not ours
         return False
     d = text.strip().lower().strip(".")
@@ -578,16 +669,18 @@ def lookupable_domain(text: str, owns: set[str]) -> bool:
         return False
     except ValueError:
         pass
-    return not any(d == o or d.endswith("." + o) for o in owns)
+    return not names_us(d, owns, own)
 
 
 def lookupable(itype: str, value: str, own: Own, domains: set[str]) -> bool:
+    if not isinstance(value, str):
+        return False
     if itype == "ip":
         return lookupable_ip(value, own)
     if itype == "sha256":
         return bool(SHA256.match(value))
     if itype == "domain":
-        return lookupable_domain(value, domains)
+        return lookupable_domain(value, domains, own)
     return False
 
 
@@ -2504,7 +2597,7 @@ def refused_without_own_list(root: str | None = None, only: set[str] | None = No
     why = own_problem()
     if not why:
         if not own_domains():
-            print("no list of our own domains: no domain is looked up", file=sys.stderr)
+            print("no usable list of our own domains: no domain is looked up", file=sys.stderr)
         return False
     print(why, file=sys.stderr)
     for name in PROVIDERS if root else ():
@@ -2825,7 +2918,7 @@ def cmd_candidates(a) -> int:
             )
     for b in dom.get("aggregations", {}).get("v", {}).get("buckets", []):
         v = str(b["key"]).lower().strip(".")
-        if lookupable_domain(v, domains):
+        if lookupable_domain(v, domains, own):
             cands.append({"type": "domain", "value": v, "priority": b["doc_count"]})
     # The servers downloads are fetched from (APIARY#4541): few, and worth more
     # than a scanner, like a captured payload. Last, so their priority holds.

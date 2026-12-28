@@ -30,7 +30,7 @@ urf.KEY_DIR = tempfile.mkdtemp(prefix="feeds-keys-")
 # Without an own list nothing is looked up.
 Path(urf.KEY_DIR, "feeds-own-ips").write_text("9.9.9.9\n")
 
-OWN = urf.networks("203.0.113.9,9.9.9.9")
+OWN = urf.networks("203.0.113.9,9.9.9.9")[0]
 SHA = "ca076102fad87da50fd422d479fd2c8f0ed5ec8466b6d4282a36c99b236b7354"
 
 
@@ -1243,7 +1243,7 @@ def test_candidates_takes_the_sandbox_addresses_from_that_file(monkeypatch):
     assert got == [("8.8.4.21", 900, None), ("8.8.4.20", 100, 900), ("8.8.4.21", 900, 700)]
 
 
-RANGES = urf.networks("9.9.9.16/29, 2a00:1450:4001::/64")
+RANGES = urf.networks("9.9.9.16/29, 2a00:1450:4001::/64")[0]
 
 
 def test_a_range_of_ours_counts_whole_and_a_zone_is_refused():
@@ -1301,8 +1301,69 @@ def test_without_an_own_list_nothing_is_asked_and_it_says_so(
     assert all(r["status"] == "failed" and "nothing is looked up" in r["last_error"] for r in rows)
 
 
+@pytest.mark.parametrize(
+    "text, why",
+    [
+        ("9.9.9.0/24\n8.8.8.8 # the other host\n", ""),
+        ("\ufeff9.9.9.9\n", ""),
+        ("9.9.9.9\nother-host 8.8.8.8\n", "feeds-own-ips line 2 is neither an address nor a range"),
+        ("9.9.9.9\n8.8.8.8/33\n", "feeds-own-ips line 2 is neither an address nor a range"),
+        ("192.168.42.0/24\n10.8.0.0/24\nfd00::/8\n", "there is no public address"),
+    ],
+)
+def test_an_own_list_is_read_completely_or_nothing_is_asked(monkeypatch, tmp_path, text, why):
+    for name in urf.OWN_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(urf, "KEY_DIR", str(tmp_path))
+    (tmp_path / "feeds-own-ips").write_text(text, encoding="utf-8")
+    problem = urf.own_problem()
+    assert why in problem and bool(problem) == bool(why)
+    assert "8.8.8.8" not in problem, "the entry may be one of ours"
+    if not why:
+        assert not urf.lookupable_ip("9.9.9.9", urf.own_addresses())
+
+
+def test_a_misspelled_own_domain_makes_the_list_count_as_not_set(monkeypatch, tmp_path):
+    monkeypatch.setattr(urf, "KEY_DIR", str(tmp_path))
+    monkeypatch.delenv("APIARY_OWN_DOMAINS", raising=False)
+    (tmp_path / "feeds-own-domains").write_text("*.Decoy.net # ours\nother.org\n")
+    assert urf.own_domains() == {"decoy.net", "other.org"}
+    (tmp_path / "feeds-own-domains").write_text("decoy.net\nhttps://other.org\n")
+    assert urf.own_domains() == set()
+
+
+def test_our_ipv4_address_inside_an_ipv6_one_is_ours():
+    own = urf.networks("9.9.9.9")[0]
+    for text in (
+        "::9.9.9.9",
+        "::ffff:0:9.9.9.9",
+        "64:ff9b:1::909:909",
+        "2a00:1450:4001::5efe:9.9.9.9",
+        "2a00:1450:4001::200:5efe:9.9.9.9",
+        "2002:909:909::1",
+    ):
+        assert not urf.lookupable_ip(text, own), text
+    # Written another way, or not given out: never an address to ask about.
+    assert not urf.lookupable_ip("::8.8.8.8", own) and not urf.lookupable_ip("4000::1", own)
+    assert urf.lookupable_ip("2a00:1450:4001::5efe:8.8.8.8", own)
+
+
+VECTORS = json.loads((ROOT / "feeds" / "tests" / "own-name-vectors.json").read_text())
+
+
+@pytest.mark.parametrize("case", VECTORS["names"], ids=lambda case: case["name"])
+def test_a_name_that_says_a_name_or_address_of_ours_is_not_asked_about(case):
+    own, bad = urf.networks("\n".join(VECTORS["own_addresses"]))
+    assert not bad
+    assert urf.names_us(case["name"], set(VECTORS["own_domains"]), own) == case["ours"]
+
+
+def test_a_candidate_is_text():
+    assert not urf.lookupable("ip", {"9.9.9.9": 1}, OWN, set())
+
+
 def test_without_our_own_domains_no_domain_is_asked_about():
-    assert not urf.lookupable_domain("evil.example.net", set())
+    assert not urf.lookupable_domain("evil.example.net", set(), OWN)
 
 
 def test_one_source_gets_only_so_many_servers_in_and_weight_is_by_sources(monkeypatch, tmp_path):
@@ -1396,5 +1457,7 @@ def test_the_installer_keeps_ranges_and_stops_without_an_address(tmp_path):
         "9.9.9.40",
         "9.9.9.41",
     }
-    assert urf.networks(",".join(got.stdout.split()))
+    nets, bad = urf.networks(got.stdout)
+    assert len(nets) == 5 and not bad
+    assert run("192.168.42.250/24", "ES_HOME_NET=10.8.0.0/24").returncode == 1
     assert run("", "OTHER=1").returncode == 1
