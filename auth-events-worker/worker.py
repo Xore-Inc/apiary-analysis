@@ -24,8 +24,9 @@ Progress (#4692): the events are read in time windows, oldest first. A window
 counts only when Keycloak's answer holds all of it and Elasticsearch has
 acknowledged every one of its events; then, and only then, the checkpoint moves
 to its end. Whatever stops a cycle, the next one starts at the last confirmed
-window. The event id is the document id, so reading a window again never
-stores an event twice.
+window. The place inside the overlap is kept beside the checkpoint, so a
+process that is restarted again and again still gets through it. The event id is
+the document id, so reading a window again never stores an event twice.
 """
 
 import argparse
@@ -177,7 +178,6 @@ class Progress:
 
     last_contact_ms: int | None = None  # Keycloak answered
     confirmed_ms: int | None = None  # everything up to here is stored
-    next_ms: int | None = None  # where a cycle that ran out of time goes on
     items: Counter = field(default_factory=Counter)
 
     def report(self, now_ms: int) -> dict:
@@ -202,22 +202,40 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def load_checkpoint(es: Elasticsearch) -> int:
-    """Everything up to this time (epoch millis) is stored. Only a missing
-    document means a first run. Any other failure ends the cycle: taking it for
-    a first run would skip a backlog older than a day."""
+def load_checkpoint(es: Elasticsearch) -> tuple[int, int | None]:
+    """Everything up to the first time (epoch millis) is stored; the second is
+    where a cycle that did not end goes on. Only a missing document means a
+    first run. Any other failure ends the cycle: taking it for a first run would
+    skip a backlog older than a day."""
     try:
-        doc = es.get(index=STATE_INDEX, id=STATE_DOC_ID)
+        state = es.get(index=STATE_INDEX, id=STATE_DOC_ID)["_source"]
     except NotFoundError:
         # Start from 24h ago, not the epoch -- avoids a first-run flood from
         # Keycloak's full 90-day event retention (eventsExpiration in
         # apiary-realm.json) landing in ES all at once.
-        return now_ms() - 24 * 3600 * 1000
-    return int(doc["_source"]["last_time_ms"])
+        return now_ms() - 24 * 3600 * 1000, None
+    confirmed = int(state["last_time_ms"])
+    place, written = state.get("next_ms"), state.get("next_at_ms")
+    # A place counts for the checkpoint it was written with: whoever sets the
+    # checkpoint by hand wants everything behind it read again.
+    if (
+        state.get("next_of_ms") != confirmed
+        or not (isinstance(place, int) and isinstance(written, int))
+        or not confirmed - OVERLAP_MS <= place <= confirmed + 1
+    ):
+        return confirmed, None
+    # What was read soon after it happened may have grown since. The overlap of
+    # the next poll still reaches it, but not when this one comes much later.
+    if place > written - OVERLAP_MS and not 0 <= now_ms() - written <= OVERLAP_MS // 2:
+        return confirmed, None
+    return confirmed, place
 
 
-def save_checkpoint(es: Elasticsearch, last_time_ms: int) -> None:
-    es.index(index=STATE_INDEX, id=STATE_DOC_ID, document={"last_time_ms": last_time_ms})
+def save_checkpoint(es: Elasticsearch, last_time_ms: int, next_ms: int | None = None) -> None:
+    place = {}
+    if next_ms is not None:
+        place = {"next_ms": next_ms, "next_of_ms": last_time_ms, "next_at_ms": now_ms()}
+    es.index(index=STATE_INDEX, id=STATE_DOC_ID, document={"last_time_ms": last_time_ms} | place)
 
 
 def redact(event: dict) -> dict:
@@ -327,14 +345,13 @@ def run_cycle(es: Elasticsearch, token: str, progress: Progress) -> bool:
     within the overlap: it is read once for a poll, however full it is."""
     deadline = time.monotonic() + CYCLE_SECONDS
     end = now_ms()
-    before, confirmed = progress.confirmed_ms, load_checkpoint(es)
+    confirmed, place = load_checkpoint(es)
     progress.confirmed_ms = confirmed
     start = confirmed - OVERLAP_MS
     if start > end:
         raise Unconfirmed("the checkpoint lies in the future")
-    if progress.next_ms is not None and confirmed == before:
-        start = progress.next_ms
-    progress.next_ms = None
+    if place is not None:
+        start = place
     size = MAX_WINDOW_MS
     while start <= end:
         stop = min(end, start + size - 1)
@@ -347,18 +364,14 @@ def run_cycle(es: Elasticsearch, token: str, progress: Progress) -> bool:
             size = (stop - start + 1) // 2
             continue
         write_events(es, docs, progress.items)
-        if stop > confirmed:
-            save_checkpoint(es, stop)
-            confirmed = progress.confirmed_ms = stop
-        start = progress.next_ms = stop + 1
+        start = stop + 1
+        confirmed = progress.confirmed_ms = max(confirmed, stop)
+        save_checkpoint(es, confirmed, start if start <= end else None)
         if len(docs) < PAGE_SIZE // 4:
             size = min(size * 2, MAX_WINDOW_MS)
         if time.monotonic() > deadline:
             break
-    if start <= end:
-        return False
-    progress.next_ms = None
-    return True
+    return start > end
 
 
 def write_status(ok: bool, progress: Progress) -> None:

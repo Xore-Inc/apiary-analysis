@@ -23,7 +23,11 @@ confirmed when Keycloak's answer holds all of it and Elasticsearch has
 acknowledged every event; only then does `last_time_ms` in
 `auth-events-worker-state/_doc/checkpoint` move to its end. Every poll reads
 the ten minutes before it again (`AUTH_EVENTS_OVERLAP_SECONDS`) for events that
-appear late, once, also when it takes several cycles. The event id is the document id, so nothing is stored twice.
+appear late, once, also when it takes several cycles. `next_ms` in the same
+document is the place inside that stretch, so a worker that is restarted often
+still gets through it; to have everything after a time read again, write a
+document with only `last_time_ms`. The event id is the document id, so nothing
+is stored twice.
 
 `auth-events-worker-state/_doc/progress` holds totals since the worker started:
 
