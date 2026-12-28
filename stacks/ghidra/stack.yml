@@ -27,7 +27,7 @@
 services:
   ghidra:
     # Headless Ghidra behind the REST/queue wrapper (ghidra/service).
-    image: ghcr.io/xore-inc/honeypot-ghidra@sha256:cd51eb147a9219eb7eca18b3033f6b8fd1732777669c8ebe3b87e72a910183cf
+    image: ghcr.io/xore-inc/honeypot-ghidra@sha256:135cda678dca46148b8ff14525b522eb7545d6345299a132251dcfb120cb720b
     labels:
       apiary.swarm.migration: ghidra
     environment:
