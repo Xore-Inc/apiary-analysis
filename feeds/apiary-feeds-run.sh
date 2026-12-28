@@ -33,6 +33,7 @@ py_image=ghcr.io/xore-inc/base-python:3.15-alpine@sha256:31a5aef6af9db17f5ce5395
 sigma_image=$(cat "$bin/sigma-image" 2>/dev/null || echo apiary-sigma:latest)
 # The acceptance sample (#4339): WannaCry, matched by upstream rules on every build.
 expect_sha=ca076102fad87da50fd422d479fd2c8f0ed5ec8466b6d4282a36c99b236b7354
+sandbox_exports=(/var/lib/honeypot-sandbox/export /var/lib/honeypot-windows-sandbox/export /var/lib/honeypot-ghosts-sandbox/export)
 sample_roots=(/var/lib/docker/volumes/dionaea-lib/_data/binaries /opt/stacks/apiary/logs/cowrie/downloads)
 rc=0
 
@@ -121,7 +122,12 @@ load() { # load [--status-only]
 # The fleet's own addresses and domains (written by install-upstream-feeds.sh
 # from the stacks' .env files) are mounted so the ES-side step applies the same
 # "never look up our own" rule as the host-side one.
-own_mounts=(-v /etc/apiary/feeds-own-ips:/etc/apiary/feeds-own-ips:ro -v /etc/apiary/feeds-own-domains:/etc/apiary/feeds-own-domains:ro)
+# Only files that are there: Docker makes a folder of a missing one. Without the
+# address list the steps refuse to name anything.
+own_mounts=()
+for f in feeds-own-ips feeds-own-ips.extra feeds-own-domains; do
+  if [ -f "/etc/apiary/$f" ]; then own_mounts+=(-v "/etc/apiary/$f:/etc/apiary/$f:ro"); fi
+done
 
 rep_load() { # rep_load [--mode all|feeds|lookups|status]
   es_run apiary-knowledge-sync -v "$knowledge:/k:ro" -v "$bin:/opt/feeds:ro" "${own_mounts[@]}" \
@@ -220,6 +226,10 @@ case "$mode" in
     fi
     ;;
   reputation)
+    # On the host, without network: only the addresses of the sandbox results
+    # reach the candidate step, which has no right to the results themselves.
+    install -d -m 0755 "$knowledge/observed"
+    step urp sandbox-addresses --out "$knowledge/observed/sandbox-addresses.json" "${sandbox_exports[@]}"
     step rep_candidates
     step urp lookup --root "$knowledge" --candidates "$knowledge/observed/candidates.json" --max-seconds 780
     step rep_load --mode lookups
