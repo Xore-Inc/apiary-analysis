@@ -227,7 +227,7 @@ def test_an_item_without_an_answer_is_not_taken_for_stored(run, store, monkeypat
 def test_a_restart_between_write_and_checkpoint_stores_nothing_twice(run, store, monkeypatch):
     events = [event(f"e{i}", MIDNIGHT + i) for i in range(5)]
 
-    def killed(es, last_time_ms):
+    def killed(*_):
         raise KeyboardInterrupt
 
     worker.save_checkpoint(store.es, MIDNIGHT)
@@ -255,7 +255,7 @@ def test_a_restart_in_the_middle_of_a_backlog_goes_on_from_there(run, store, mon
     assert {e["id"] for e in events if e["time"] <= reached} <= store.ids()
     again = Keycloak(events)
     assert run(again, MIDNIGHT + 2 * HOUR) is True
-    assert again.calls[0][0] == reached - worker.OVERLAP_MS
+    assert again.calls[0][0] == reached + 1
     assert store.ids() == {e["id"] for e in events}
 
 
@@ -430,10 +430,51 @@ def test_a_cycle_that_failed_goes_on_where_it_was_unless_the_checkpoint_moved(ru
     run(keycloak, now, progress=progress)
     assert keycloak.calls[3][0] == done + 1
     keycloak.calls.clear()
-    progress.next_ms = now
     run(keycloak, now, checkpoint=MIDNIGHT, progress=progress)
     assert keycloak.calls[0][0] == MIDNIGHT - worker.OVERLAP_MS
     assert store.ids() == {"a"}
+
+
+def test_a_process_restarted_in_every_cycle_still_moves_on(run, store, monkeypatch):
+    now = MIDNIGHT + 2 * HOUR
+    checkpoint = now - 5 * MINUTE
+    dense = [event(f"d{i}", checkpoint - 10 * MINUTE + i * 50) for i in range(12_000)]
+    keycloak = Keycloak([*dense, event("n", checkpoint + 1000)])
+    monkeypatch.setattr(worker, "CYCLE_SECONDS", -1)  # one window for each process
+    worker.save_checkpoint(store.es, checkpoint)
+    for _ in range(60):
+        if run(keycloak, now):
+            break
+    assert store.checkpoint() == now
+    assert store.ids() == {e["id"] for e in keycloak.events}
+
+
+def test_a_place_counts_only_while_nothing_behind_it_can_have_changed(run, store, monkeypatch):
+    now = MIDNIGHT + 2 * HOUR
+    checkpoint = now - 5 * MINUTE
+    keycloak = Keycloak([event("a", now)])
+
+    def starts_at(place, *, of=checkpoint, written=now, at=now):
+        monkeypatch.setattr(worker, "now_ms", lambda: written)
+        worker.save_checkpoint(store.es, of, place)
+        store.docs[worker.STATE_INDEX][worker.STATE_DOC_ID]["last_time_ms"] = checkpoint
+        keycloak.calls.clear()
+        run(keycloak, at)
+        return keycloak.calls[0][0]
+
+    overlap = checkpoint - worker.OVERLAP_MS
+    assert starts_at(checkpoint + 1) == checkpoint + 1
+    # Set by hand, outside the overlap, or read long ago while it was new.
+    assert starts_at(checkpoint, of=checkpoint - 1) == overlap
+    assert starts_at(checkpoint + 2) == overlap
+    assert starts_at(overlap - 1) == overlap
+    assert starts_at(checkpoint + 1, at=now + HOUR) == overlap
+    assert starts_at(checkpoint + 1, written=now + MINUTE) == overlap
+    # What was old when it was read does not change any more.
+    late = now + 24 * HOUR
+    assert starts_at(checkpoint + 1, written=now + HOUR, at=late) == checkpoint + 1
+    # An end that was reached leaves no place.
+    assert "next_ms" not in store.docs[worker.STATE_INDEX][worker.STATE_DOC_ID]
 
 
 def test_a_checkpoint_in_the_future_is_an_error(run, store):
