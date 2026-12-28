@@ -28,7 +28,7 @@ services:
       KEYCLOAK_CLIENT_SECRET_FILE: /run/secrets/client-secret
       LOG_LEVEL: INFO
       AUTH_EVENTS_PAGE_SIZE: "1000"
-      AUTH_EVENTS_MAX_PAGES_PER_DAY: "100"
+      AUTH_EVENTS_OVERLAP_SECONDS: "600"
     secrets:
       - source: es_password
         target: es_password
