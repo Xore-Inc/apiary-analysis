@@ -75,3 +75,7 @@ and `feeds/install-upstream-feeds.sh` from a checkout of this repository.
 - [The analysis pipeline](docs/README.md), [YARA](docs/yara/README.md), [the GPU queue](docs/gpu-queue/README.md), [the GPU in Swarm](docs/SWARM-GPU.md)
 - LLM: [worker](docs/llm-worker/README.md), [model choice](docs/local-llm-model-evaluation.md), [benchmark](docs/llm-benchmark.md), [injection tests](docs/llm-injection-suite-record.md)
 - ML: [evaluation](docs/ml-worker-evaluation.md), [plan](docs/ml-worker-plan.md), [GPU roadmap](docs/ml-gpu-coordinated-roadmap.md)
+
+## Bugs, ideas and questions
+
+Read [how to open an issue](https://github.com/Xore-Inc/.github/blob/main/HOW-TO-OPEN-AN-ISSUE.md) first. Only the team opens pull requests.
