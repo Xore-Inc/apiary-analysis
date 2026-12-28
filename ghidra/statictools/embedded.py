@@ -124,10 +124,27 @@ def zip_archives(data: bytes) -> list[tuple[int, int]]:
     return out
 
 
-def zip_local_runs(data: bytes, skip: list[tuple[int, int]]) -> list[tuple[int, int, list[dict]]]:
+def _local_member(data: bytes, cur: int) -> tuple[int, int, int] | None:
+    """(name length, end, flags) of the member whose local header is at `cur`;
+    None when there is none, or its size is not in the header."""
+    if cur + 30 > len(data) or data[cur : cur + 4] != b"PK\x03\x04":
+        return None
+    flags, csize = _u16(data, cur + 6), _u32(data, cur + 18)
+    nlen, xlen = _u16(data, cur + 26), _u16(data, cur + 28)
+    end = cur + 30 + nlen + xlen + csize
+    if flags & 0x8 or nlen == 0 or end > len(data):
+        return None  # sizes in a data descriptor (or nonsense)
+    return nlen, end, flags
+
+
+def zip_local_runs(
+    data: bytes, skip: list[tuple[int, int]]
+) -> list[tuple[int, int, list[dict], bool]]:
     """ZIP archives without an end-of-central-directory record (truncated, or
     written that way on purpose, as WannaCry's resource archive is): a run of
-    consecutive local file headers. Returns (start, size, entries)."""
+    consecutive local file headers. Returns (start, size, entries, cut): `cut`
+    when the run goes on behind the members kept here. The rest of a cut run is
+    passed over, it is no archive of its own."""
     out = []
     pos = data.find(b"PK\x03\x04")
     while pos != -1:
@@ -135,29 +152,24 @@ def zip_local_runs(data: bytes, skip: list[tuple[int, int]]) -> list[tuple[int, 
             pos = data.find(b"PK\x03\x04", pos + 4)
             continue
         start, entries, cur = pos, [], pos
-        while (
-            cur + 30 <= len(data)
-            and data[cur : cur + 4] == b"PK\x03\x04"
-            and len(entries) < MAX_ARCHIVE_ENTRIES
-        ):
-            flags, _method = _u16(data, cur + 6), _u16(data, cur + 8)
-            csize, usize = _u32(data, cur + 18), _u32(data, cur + 22)
-            nlen, xlen = _u16(data, cur + 26), _u16(data, cur + 28)
-            name = data[cur + 30 : cur + 30 + nlen].decode("utf-8", "replace")
-            if flags & 0x8 or nlen == 0 or cur + 30 + nlen + xlen + csize > len(data):
-                break  # sizes in a data descriptor (or nonsense): stop the walk here
+        while len(entries) < MAX_ARCHIVE_ENTRIES and (member := _local_member(data, cur)):
+            nlen, end, flags = member
             entries.append(
                 {
-                    "name": name[:200],
-                    "size": usize,
-                    "compressed": csize,
+                    "name": data[cur + 30 : cur + 30 + nlen].decode("utf-8", "replace")[:200],
+                    "size": _u32(data, cur + 22),
+                    "compressed": _u32(data, cur + 18),
                     "encrypted": bool(flags & 0x1),
                 }
             )
-            cur += 30 + nlen + xlen + csize
+            cur = end
+        behind = cur
+        while member := _local_member(data, behind):
+            behind = member[1]
         if len(entries) >= 2 and cur - start >= MIN_CHILD_BYTES:
-            out.append((start, cur - start, entries))
-            pos = data.find(b"PK\x03\x04", cur)
+            cut = len(entries) == MAX_ARCHIVE_ENTRIES and data[cur : cur + 4] == b"PK\x03\x04"
+            out.append((start, cur - start, entries, cut))
+            pos = data.find(b"PK\x03\x04", behind + 4 if cut and behind == cur else behind)
         else:
             pos = data.find(b"PK\x03\x04", pos + 4)
     return out
@@ -203,13 +215,15 @@ def carve(
     for start, size in complete:
         if start > 0:
             found.append((start, size, "zip"))
-    for start, size, entries in zip_local_runs(data, [(s, s + n) for s, n in complete]):
+    for start, size, entries, cut in zip_local_runs(data, [(s, s + n) for s, n in complete]):
         if start > 0:
             found.append((start, size, "zip"))
             listings[start] = {
                 "entries": entries,
-                "entries_total": len(entries),
+                # How many a cut listing leaves out is not counted.
+                "entries_total": None if cut else len(entries),
                 "listed_from": "local headers",
+                **({"stopped": "entry_limit"} if cut else {}),
             }
     found.sort()
     children, total, skipped, covered = [], 0, {}, []
