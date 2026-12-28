@@ -594,6 +594,106 @@ def test_validate_reports_each_key_without_printing_it():
         assert all(urlsplit(u).hostname == "api.abuseipdb.com" and "ABUSE" not in u for u in seen)
 
 
+def test_an_answer_carries_the_providers_own_dates_and_never_ours():
+    def j(o):
+        return urf.Resp(200, {}, json.dumps(o).encode())
+
+    abuse = {"data": {"abuseConfidenceScore": 90, "lastReportedAt": "2026-12-20T10:00:00+02:00"}}
+    assert urf.p_abuseipdb("ip", "192.0.2.1", j(abuse))["seen_at"] == "2026-12-20T08:00:00Z"
+    noise = {"noise": True, "classification": "malicious", "last_seen": "2026-12-19"}
+    assert urf.p_greynoise("ip", "192.0.2.1", j(noise))["seen_at"] == "2026-12-19T00:00:00Z"
+    # A pulse is published, which says nothing about when the indicator was at work.
+    pulses = [{"id": "1", "created": "2026-11-01T00:00:00.1"}, {"id": "2", "created": "2026-12-01"}]
+    otx = urf.p_otx("ip", "192.0.2.1", j({"pulse_info": {"count": 2, "pulses": pulses}}))
+    assert (otx["seen_at"], otx["published_at"]) == ("", "2026-12-01T00:00:00Z")
+    for bad in (None, "", "yesterday", 5, "2999-01-01", "0001-01-01T00:00:00"):
+        assert urf.provider_time(bad) == "", bad
+
+
+def test_a_stored_answer_keeps_the_version_it_was_fetched_with(monkeypatch):
+    clock = Clock()
+
+    def script(url, n):
+        return 200, {"data": {"abuseConfidenceScore": 90, "lastReportedAt": "2026-12-20"}}, {}
+
+    def exported(d):
+        path = Path(d) / "reputation" / "export" / "abuseipdb.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    with tempfile.TemporaryDirectory() as d:
+        kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+        cands = [{"type": "ip", "value": "8.8.4.4", "priority": 5}]
+        run_pass(d, kd, cands, Fake(script), clock, ["abuseipdb"])
+        (before,) = exported(d)
+        assert before["source_version"] == urf.PROVIDERS["abuseipdb"]["api"]
+        assert (before["seen_at"], before["published_at"]) == ("2026-12-20T00:00:00Z", "")
+        monkeypatch.setitem(urf.PROVIDERS["abuseipdb"], "api", "v99")
+        db = urf.open_db(d)
+        urf.export_cache(d, db, clock())
+        assert exported(d) == [before]
+        # One stored before versions were kept has none, never today's.
+        doc = json.loads(db.execute("SELECT doc FROM cache").fetchone()[0])
+        del doc["source_version"]
+        db.execute("UPDATE cache SET doc=?", (json.dumps(doc),))
+        urf.export_cache(d, db, clock())
+        assert exported(d)[0]["source_version"] == ""
+        db.close()
+
+
+class LoadEs:
+    """Records every request; `missing` indices answer 404."""
+
+    def __init__(self, missing=()):
+        self.calls, self.docs, self.missing = [], [], missing
+
+    def req(self, method, path, body=None, **kw):
+        if any(path.startswith(f"/{index}/") for index in self.missing):
+            raise urf.urllib.error.HTTPError(path, 404, "missing", {}, None)
+        self.calls.append((path.split("?")[0], body))
+        return {}
+
+    def bulk(self, index, docs, batch=2000):
+        docs = [doc for _, doc in docs]
+        self.docs += docs
+        return len(docs)
+
+
+def load_feeds(es, *sources):
+    with tempfile.TemporaryDirectory() as d:
+        for source in sources:
+            sdir, vdir = K.version_dir(d, source, "v2")
+            rows = [{"type": "ip", "value": "192.0.2.1"}]
+            Path(vdir, "iocs.json").write_text(json.dumps(rows))
+            K.write_manifest(d, vdir, {"source": source, "version": "v2"})
+            K.switch_current(sdir, "v2")
+        return urf.load(d, es, "feeds")
+
+
+def test_only_a_maintained_list_withdraws_and_its_rows_are_copied_before_they_go():
+    es = LoadEs()
+    load_feeds(es, "spamhaus-drop", "blocklist-de", "misp-circl")
+    copies = [body for path, body in es.calls if path == "/_reindex"]
+    assert len(copies) == 1, "a list that drops rows by age withdraws nothing"
+    assert copies[0]["dest"] == {"index": urf.ENDED_INDEX}
+    gone = copies[0]["source"]["query"]
+    assert gone["bool"]["filter"] == [{"term": {"source": "spamhaus-drop"}}]
+    assert gone["bool"]["must_not"] == [{"term": {"ioc_version": "v2"}}]
+    # Copied first, then deleted, and exactly the same rows.
+    paths = [path for path, _ in es.calls]
+    deleted = paths.index(f"/{urf.IOC_INDEX}/_delete_by_query", paths.index("/_reindex"))
+    assert es.calls[deleted][1] == {"query": gone}
+    assert [d["source"] for d in es.docs if d.get("maintained")] == ["spamhaus-drop"]
+
+
+def test_without_the_index_for_ended_rows_the_load_goes_on_and_copies_nothing():
+    es = LoadEs(missing=(urf.ENDED_INDEX,))
+    report = load_feeds(es, "spamhaus-drop")
+    assert urf.ENDED_INDEX in report["spamhaus-drop"]["ended"]
+    paths = [path for path, _ in es.calls]
+    assert "/_reindex" not in paths
+    assert f"/{urf.IOC_INDEX}/_delete_by_query" in paths
+
+
 def test_provider_parsers_map_to_the_four_verdicts():
     R = urf.Resp
 
@@ -1597,6 +1697,59 @@ def test_the_listed_networks_load_as_rows_of_their_own_kind(monkeypatch):
     doc = next(d for d in docs if d["value"] == "64500")
     assert (doc["type"], doc["source"], doc["verdict"]) == ("asn", "spamhaus-asndrop", "malicious")
     assert not {"network", "sha256", "domain", "ja3", "cert_sha1"} & set(doc)
+
+
+def _drop_lists(monkeypatch, *counts):
+    """The three files of spamhaus-drop with so many rows each."""
+    nets = [
+        [{"cidr": f"{8 + f}.{n // 200}.{n % 200}.0/24", "sblid": "SBL1"} for n in range(count)]
+        for f, count in enumerate(counts)
+    ]
+    bodies = {
+        url: "\n".join(map(json.dumps, rows)).encode()
+        for url, rows in zip(urf.FEEDS["spamhaus-drop"]["urls"], nets, strict=True)
+    }
+    monkeypatch.setattr(urf, "http_feed", lambda url, **k: urf.Resp(200, {}, bodies[url]))
+
+
+@pytest.mark.parametrize(
+    "short",
+    [(110, 60, 40), (80, 60, 40), (180, 60, 0)],
+)
+def test_a_list_that_is_suddenly_short_takes_nothing_off(monkeypatch, tmp_path, short):
+    root = str(tmp_path)
+
+    def fetch():
+        return urf.fetch_feed(root, "spamhaus-drop", frozenset(), "")
+
+    _drop_lists(monkeypatch, 180, 60, 40)
+    first = fetch()
+    held = tmp_path / "upstream" / "spamhaus-drop" / urf.SHRUNK_FILE
+    monkeypatch.setattr(urf, "now_s", lambda: "2026-12-01T00:00:00Z")
+    clock = [urf.parse_ts("2026-12-01T00:00:00Z")]
+    monkeypatch.setattr(urf.time, "time", lambda: clock[0])
+    _drop_lists(monkeypatch, *short)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="refused unless a later answer is as short"):
+            fetch()
+    assert K.current_version(root, "spamhaus-drop") == first
+    # The whole list is back: nothing is remembered.
+    _drop_lists(monkeypatch, 180, 60, 40)
+    assert fetch().endswith("(unchanged)") and not held.exists()
+    # As short twice, half a day apart: that is the list now.
+    _drop_lists(monkeypatch, *short)
+    with pytest.raises(ValueError):
+        fetch()
+    clock[0] += urf.SHRINK_AGAIN_S
+    assert not fetch().endswith("(unchanged)")
+    assert not held.exists()
+
+
+def test_a_list_may_lose_some_rows_at_once(monkeypatch, tmp_path):
+    _drop_lists(monkeypatch, 180, 60, 40)
+    urf.fetch_feed(str(tmp_path), "spamhaus-drop", frozenset(), "")
+    _drop_lists(monkeypatch, 150, 50, 30)
+    assert not urf.fetch_feed(str(tmp_path), "spamhaus-drop", frozenset(), "").endswith(")")
 
 
 def test_only_a_real_network_number_becomes_a_row():

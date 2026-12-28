@@ -95,6 +95,19 @@ K = _sibling()
 USER_AGENT = "apiary-reputation-feeds/1"
 KEY_DIR = "/etc/apiary"
 IOC_INDEX = K.IOC_INDEX
+# #4706: lists whose maintainer takes an entry off when it is no longer true.
+# Being on one is a current statement, and leaving it is a withdrawal. Every
+# other list drops its entries by age, so there neither says anything.
+MAINTAINED = ("spamhaus-drop", "spamhaus-asndrop", "tor-exit")
+# What a maintained list withdrew, for the reputation page only.
+ENDED_INDEX = "apiary-knowledge-ioc-ended-v1"
+ENDED_KEEP_DAYS = 90
+# A maintained list that loses more than this share at once is not believed
+# until it is as short again this much later: every row it lost would read as
+# taken off by its publisher.
+SHRINK_SHARE = 1 / 3
+SHRINK_AGAIN_S = 12 * 3600
+SHRUNK_FILE = "shrunk.json"
 REP_INDEX = "apiary-knowledge-reputation-v1"
 META_INDEX = K.META_INDEX
 POLICIES = (
@@ -1134,10 +1147,44 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
     return dedupe(rows), [manifest_entry, events_entry], digest
 
 
+def shrunk(root: str, source: str, cur: str, prev: dict, rows: list[dict], files: list) -> str:
+    """How much of the version in use an answer has lost, when that is more than
+    a list loses at once; empty when all is well."""
+    try:
+        known = K.read_json(root, os.path.join(root, "upstream", source, cur, "iocs.json"))
+    except (OSError, ValueError):
+        return ""
+    before, now = ({(r["type"], r["value"]) for r in some} for some in (known, rows))
+    lost = len(before - now)
+    if lost > len(before) * SHRINK_SHARE:
+        return f"{lost} of {len(before)} rows are gone"
+    had = {f["name"]: f.get("rows") or 0 for f in prev.get("files", [])}
+    for f in files:
+        was = had.get(f["name"], 0)
+        if was - f.get("rows", 0) > was * SHRINK_SHARE:
+            return f"{f['name']} has {f.get('rows', 0)} rows, it had {was}"
+    return ""
+
+
+def refuse_shrunk(root: str, source: str, why: str) -> None:
+    """Refuses such an answer, until one a good while later is as short."""
+    path = os.path.join(root, "upstream", source, SHRUNK_FILE)
+    there = os.path.exists(K.confined(root, path))
+    if why:
+        first = parse_ts(str(read_json_file(K.confined(root, path)).get("at", ""))) if there else 0
+        if not first or time.time() - first < SHRINK_AGAIN_S:
+            if not first:
+                K.write_file(root, path, json.dumps({"at": now_s(), "why": why}).encode())
+            raise ValueError(f"{why}: refused unless a later answer is as short")
+    if there:
+        os.unlink(K.confined(root, path))
+
+
 def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
     d = FEEDS[source]
     raws: list[tuple[str, Resp]] = []
     published = ""
+    per_file: list[list[dict]] = []
     if d.get("misp"):
         rows, files, content_hash = fetch_misp(root, source, d)
         urls = [d["misp"] + "manifest.json"]
@@ -1160,7 +1207,8 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
         elif p == "dshield":
             rows = parse_dshield(texts[0])
         elif p == "spamhaus":
-            rows = parse_spamhaus("\n".join(texts))
+            per_file = [parse_spamhaus(text) for text in texts]
+            rows = [row for part in per_file for row in part]
         elif p == "asndrop":
             rows = parse_asndrop(texts[0])
         elif p == "feodo":
@@ -1183,6 +1231,8 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             }
             for u, r in raws
         ]
+        for f, part in zip(files, per_file, strict=False):
+            f["rows"] = len(part)
         content_hash = hashlib.sha256("".join(f["sha256"] for f in files).encode()).hexdigest()
     dropped = [r for r in rows if private_overlap(r, own)]
     rows = [r for r in rows if not private_overlap(r, own)]
@@ -1200,7 +1250,12 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             prev = K.read_manifest(root, os.path.join(root, "upstream", source, cur))
         except (OSError, ValueError):
             prev = {}
-        if prev.get("content_sha256") == content_hash:
+        unchanged = prev.get("content_sha256") == content_hash
+        if source in MAINTAINED:
+            refuse_shrunk(
+                root, source, "" if unchanged else shrunk(root, source, cur, prev, rows, files)
+            )
+        if unchanged:
             return cur + " (unchanged)"
     version = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
     sdir, vdir = K.version_dir(root, source, version)
@@ -1318,6 +1373,16 @@ def _clip(text, n=300):
     return str(text or "")[:n]
 
 
+def provider_time(text) -> str:
+    """A provider's own time as UTC, or "" for none, a malformed one or one in the future."""
+    try:
+        at = dt.datetime.fromisoformat(str(text or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    ts = (at if at.tzinfo else at.replace(tzinfo=dt.UTC)).timestamp()
+    return iso(ts) if 0 < ts <= time.time() + 86400 else ""
+
+
 def _verdict_from_counts(mal: int, susp: int, harmless: int) -> str:
     if mal >= 5:
         return "malicious"
@@ -1338,9 +1403,16 @@ def _doc(
     cves=None,
     reference: str = "",
     details=None,
+    seen_at="",
+    published_at="",
 ) -> dict:
+    """seen_at: when the provider itself last saw the indicator at work;
+    published_at: when what it says was published. Neither is the time we asked
+    (#4706): a new answer with an old sighting is not a new sighting."""
     return {
         "found": found,
+        "seen_at": provider_time(seen_at),
+        "published_at": provider_time(published_at),
         "verdict": verdict,
         "score": score,
         "summary": _clip(summary, 480),
@@ -1382,6 +1454,7 @@ def p_abuseipdb(itype, value, r: Resp):
             "usage_type": d.get("usageType"),
             "max_age_days": 90,
         },
+        seen_at=d.get("lastReportedAt"),
     )
 
 
@@ -1433,6 +1506,9 @@ def p_otx(itype, value, r: Resp):
             "asn": _clip(j.get("asn"), 80),
             "indicator_kind": kind,
         },
+        published_at=max(
+            (str(p.get("created") or "") for p in (info.get("pulses") or [])), default=""
+        ),
     )
 
 
@@ -1479,6 +1555,7 @@ def p_crowdsec(itype, value, r: Resp):
             "first_seen": ((j.get("history") or {}).get("first_seen")),
             "last_seen": ((j.get("history") or {}).get("last_seen")),
         },
+        seen_at=(j.get("history") or {}).get("last_seen"),
     )
 
 
@@ -1514,6 +1591,7 @@ def p_greynoise(itype, value, r: Resp):
             "name": _clip(j.get("name"), 120),
             "last_seen": j.get("last_seen"),
         },
+        seen_at=j.get("last_seen"),
     )
 
 
@@ -1637,6 +1715,7 @@ def p_pulsedive(itype, value, r: Resp):
             "feeds": feeds[:10],
             "seen": j.get("stamp_seen"),
         },
+        seen_at=j.get("stamp_seen"),
     )
 
 
@@ -2367,7 +2446,7 @@ def do_lookup(
             doc = spec["parse"](itype, value, r)
         except (ValueError, KeyError, TypeError, AttributeError):
             return "retry", None, r
-        return "ok", doc, r
+        return "ok", {**doc, "source_version": spec["api"]}, r
     return "retry", None, r
 
 
@@ -2616,7 +2695,7 @@ def export_cache(root: str, db, ts: float) -> dict[str, int]:
     out = os.path.join(root, "reputation", "export")
     os.makedirs(K.confined(root, out), exist_ok=True)
     counts: dict[str, int] = {}
-    for name, spec in PROVIDERS.items():
+    for name in PROVIDERS:
         path = os.path.join(out, f"{name}.jsonl")
         n = 0
         with K.confined_open(root, path + ".tmp", "w") as f:
@@ -2632,7 +2711,8 @@ def export_cache(root: str, db, ts: float) -> dict[str, int]:
                         "indicator_type": itype,
                         "looked_up_at": iso(looked),
                         "expires_at": iso(expires),
-                        "source_version": spec["api"],
+                        # An answer stored without its version (before #94) has none.
+                        "source_version": d.get("source_version", ""),
                         "pulse_ids": [x["id"] for x in d.get("pulses") or []],
                         "pulse_names": [x.get("name", "") for x in d.get("pulses") or []],
                     }
@@ -3136,6 +3216,41 @@ def require(es, indices) -> bool:
         return False
 
 
+def keep_ended(es, source: str, gone: dict, version: str) -> None:
+    """Copies the rows a maintained list took off to an index of their own, with
+    the time, before the load deletes them (#4706). They match nothing any more.
+    A row that is listed again stays here; the reader lets the listing win."""
+    es.req(
+        "POST",
+        "/_reindex?refresh=true",
+        {
+            "conflicts": "proceed",
+            "source": {"index": IOC_INDEX, "query": gone},
+            "dest": {"index": ENDED_INDEX},
+            "script": {
+                "source": "ctx._source.ended_at = params.at; ctx._source.ended_in = params.version",
+                "params": {"at": now_s(), "version": version},
+            },
+        },
+        timeout=1800,
+    )
+    es.req(
+        "POST",
+        f"/{ENDED_INDEX}/_delete_by_query?refresh=true&conflicts=proceed",
+        {
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"source": source}},
+                        {"range": {"ended_at": {"lt": f"now-{ENDED_KEEP_DAYS}d"}}},
+                    ]
+                }
+            }
+        },
+        timeout=1800,
+    )
+
+
 def load(root: str, es, mode: str = "all") -> dict:
     """mode: all, feeds (the indicator catalog), lookups (the lookup results) or
     status (freshness rows only). Enrich policies are executed for what changed."""
@@ -3146,6 +3261,7 @@ def load(root: str, es, mode: str = "all") -> dict:
         if st.get("owner") == "reputation"
     }
     ioc_ok = mode in ("all", "feeds") and require(es, (IOC_INDEX,))
+    ended_ok = ioc_ok and require(es, (ENDED_INDEX,))
     rep_ok = mode in ("all", "lookups") and require(es, (REP_INDEX,))
     if mode != "status":
         for source in FEEDS:
@@ -3154,19 +3270,26 @@ def load(root: str, es, mode: str = "all") -> dict:
                 continue
             man = K.read_manifest(root, fdir)
             rows = K.read_json(root, os.path.join(fdir, "iocs.json"))
+            if source in MAINTAINED:
+                rows = [{**r, "maintained": True} for r in rows]
             n = es.bulk(IOC_INDEX, K.ioc_docs(rows, source, man["version"]))
             es.req("POST", f"/{IOC_INDEX}/_refresh")
+            gone = {
+                "bool": {
+                    "filter": [{"term": {"source": source}}],
+                    "must_not": [{"term": {"ioc_version": man["version"]}}],
+                }
+            }
+            report[source] = {"version": man["version"], "rows": n}
+            if source in MAINTAINED:
+                if ended_ok:
+                    keep_ended(es, source, gone, man["version"])
+                else:
+                    report[source]["ended"] = f"not kept: there is no index {ENDED_INDEX}"
             es.req(
                 "POST",
                 f"/{IOC_INDEX}/_delete_by_query?refresh=true&conflicts=proceed",
-                {
-                    "query": {
-                        "bool": {
-                            "filter": [{"term": {"source": source}}],
-                            "must_not": [{"term": {"ioc_version": man["version"]}}],
-                        }
-                    }
-                },
+                {"query": gone},
                 timeout=1800,
             )
             es.req(
@@ -3174,7 +3297,6 @@ def load(root: str, es, mode: str = "all") -> dict:
                 f"/{META_INDEX}/_doc/{source}?refresh=true",
                 K.meta_doc(man, statuses.get(source), n),
             )
-            report[source] = {"version": man["version"], "rows": n}
         exdir = os.path.join(root, "reputation", "export")
         if rep_ok and os.path.isdir(K.confined(root, exdir)):
             for name in PROVIDERS:
