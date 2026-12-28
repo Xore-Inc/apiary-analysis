@@ -6,7 +6,7 @@ Builds on feeds/upstream-knowledge-sync.py (same versioned store
 adds two kinds of upstream source:
 
   feeds     downloads, one version per change: abuse.ch Feodo Tracker and
-            SSLBL (with the abuse.ch Auth-Key), Spamhaus DROP/EDROP, FireHOL
+            SSLBL (with the abuse.ch Auth-Key), Spamhaus DROP/EDROP/ASN-DROP, FireHOL
             level1, ET compromised IPs, blocklist.de, CINS Army, the Tor exit
             list, DShield, OpenPhish community, and the CIRCL and Botvrij.eu
             MISP OSINT feeds. Each is parsed into indicator rows
@@ -159,6 +159,19 @@ FEEDS: dict[str, dict] = {
             "name": "Spamhaus DROP terms (free to use to protect your own networks; no redistribution)",
             "url": "https://www.spamhaus.org/drop/",
             "notice": "The Spamhaus Project SLU, DROP list.",
+        },
+    },
+    "spamhaus-asndrop": {
+        "upstream": "Spamhaus ASN-DROP (whole networks, by AS number)",
+        "verdict": "malicious",
+        "stale": 36,
+        "urls": ["https://www.spamhaus.org/drop/asndrop.json"],
+        "parser": "asndrop",
+        "min_rows": 50,
+        "licence": {
+            "name": "Spamhaus DROP terms of use (free of charge; credit Spamhaus)",
+            "url": "https://www.spamhaus.org/drop/terms/",
+            "notice": "The Spamhaus Project SLU, ASN-DROP list.",
         },
     },
     "firehol-level1": {
@@ -815,6 +828,34 @@ def parse_spamhaus(text: str) -> list[dict]:
     return rows
 
 
+def parse_asndrop(text: str) -> list[dict]:
+    """One JSON object a line; the value is the AS number alone."""
+    rows = []
+    for line in _clean_lines(text):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or type(d.get("asn")) is not int:
+            continue
+        if not 0 < d["asn"] < 1 << 32:
+            continue
+        rows.append(
+            {
+                "type": "asn",
+                "value": str(d["asn"]),
+                "threat": f"network on Spamhaus ASN-DROP: {str(d.get('asname', ''))[:120]}",
+                "tags": [
+                    t
+                    for t in (d.get("rir"), d.get("cc"))
+                    if isinstance(t, str) and 0 < len(t) <= 20
+                ],
+                "reference": "https://www.spamhaus.org/drop/",
+            }
+        )
+    return rows
+
+
 def parse_feodo(text: str) -> list[dict]:
     data = json.loads(text)
     rows = []
@@ -1120,6 +1161,8 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             rows = parse_dshield(texts[0])
         elif p == "spamhaus":
             rows = parse_spamhaus("\n".join(texts))
+        elif p == "asndrop":
+            rows = parse_asndrop(texts[0])
         elif p == "feodo":
             rows = parse_feodo(texts[0])
         elif p == "sslbl":

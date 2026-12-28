@@ -1571,3 +1571,36 @@ def test_a_candidate_with_a_figure_that_is_none_is_left_out(tmp_path):
     path = tmp_path / "cands.json"
     path.write_text(json.dumps({"candidates": [*bad, {**good, "priority": float("inf")}, good]}))
     assert urf.read_candidates(str(path)) == [good]
+
+
+def test_the_listed_networks_load_as_rows_of_their_own_kind(monkeypatch):
+    """APIARY#4541: a network (ASN) had no reputation at all."""
+    lines = [
+        json.dumps({"asn": 64500 + i, "rir": "arin", "cc": "US", "asname": f"NET-{i}"})
+        for i in range(60)
+    ]
+    lines += [json.dumps({"type": "metadata", "copyright": "x"}), "not json", '{"asn":"9"}']
+    body = "\n".join(lines).encode()
+    monkeypatch.setattr(urf, "http_feed", lambda *a, **k: urf.Resp(200, {}, body))
+    with tempfile.TemporaryDirectory() as d:
+        version = urf.fetch_feed(d, "spamhaus-asndrop", set(), "")
+        rows = json.loads(Path(d, "upstream", "spamhaus-asndrop", version, "iocs.json").read_text())
+    assert len(rows) == 60
+    assert {r["type"] for r in rows} == {"asn"}
+    first = next(r for r in rows if r["value"] == "64500")
+    assert first["verdict"] == "malicious"
+    assert first["threat"] == "network on Spamhaus ASN-DROP: NET-0"
+    assert first["tags"] == ["arin", "US"]
+    # What `load` writes: the kind and the bare number the backend asks for, and
+    # no key an event-tagging policy matches on.
+    docs = [doc for _, doc in urf.K.ioc_docs(rows, "spamhaus-asndrop", "v1")]
+    doc = next(d for d in docs if d["value"] == "64500")
+    assert (doc["type"], doc["source"], doc["verdict"]) == ("asn", "spamhaus-asndrop", "malicious")
+    assert not {"network", "sha256", "domain", "ja3", "cert_sha1"} & set(doc)
+
+
+def test_only_a_real_network_number_becomes_a_row():
+    lines = [{"asn": n} for n in (-7, 0, 1 << 32, 10**30, True, "64500")]
+    lines += [{"asn": (1 << 32) - 1, "rir": {"a": 1}, "cc": "NL"}, {"asn": 64500, "cc": "x" * 21}]
+    rows = urf.parse_asndrop("\n".join(json.dumps(line) for line in lines))
+    assert [(r["value"], r["tags"]) for r in rows] == [("4294967295", ["NL"]), ("64500", [])]
