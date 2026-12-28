@@ -1467,3 +1467,107 @@ def test_the_installer_keeps_ranges_and_stops_without_an_address(tmp_path):
     assert len(nets) == 5 and not bad
     assert run("192.168.7.5/24", "ES_HOME_NET=10.9.0.0/24").returncode == 1
     assert run("", "OTHER=1").returncode == 1
+
+
+def _expired(db, source, value, itype, verdict, now):
+    db.execute(
+        "INSERT INTO cache VALUES(?,?,?,?,?,?,?,?)",
+        (source, value, itype, 0, now - 1, 1, verdict, "{}"),
+    )
+
+
+def test_outdated_warnings_go_first_up_to_a_third_of_the_budget_latest_seen_first():
+    """APIARY#4541: an expired "malicious" waited in line like any address; all of
+    them together must not take the budget of the new ones."""
+    clock = Clock()
+    saved = dict(urf.PROVIDERS["abuseipdb"])
+    urf.PROVIDERS["abuseipdb"].update(limit=9, interval=0.0)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+            db = urf.open_db(d)
+            warned = []
+            for i in range(5):
+                _expired(db, "abuseipdb", f"8.8.1.{i}", "ip", "malicious", clock.t)
+                seen = clock.t - 1000 + i  # the last one was seen last
+                warned.append(
+                    {"type": "ip", "value": f"8.8.1.{i}", "priority": 1, "last_seen": seen}
+                )
+            _expired(db, "abuseipdb", "8.8.3.1", "ip", "benign", clock.t)
+            quiet = [{"type": "ip", "value": "8.8.3.1", "priority": 2}]
+            urf.enqueue(db, warned + quiet + _ips(2, 20, 100), clock.t, set(), set(), {"abuseipdb"})
+            db.commit()
+            db.close()
+            fake = _found_nothing()
+            urf.http, old = fake, urf.http
+            try:
+                urf.lookup_pass(
+                    d,
+                    None,
+                    3600,
+                    {"abuseipdb"},
+                    kd,
+                    sleep=clock.sleep,
+                    clock=clock,
+                    shares=urf.wait_shares("0"),
+                )
+            finally:
+                urf.http = old
+            asked = _asked(fake)
+    finally:
+        urf.PROVIDERS["abuseipdb"] = saved
+    assert asked[:3] == ["8.8.1.4", "8.8.1.3", "8.8.1.2"], asked
+    assert len(asked) == 9 and all(a.startswith("8.8.2.") for a in asked[3:]), asked
+
+
+def test_warnings_waiting_alone_are_still_served_within_their_third():
+    clock = Clock()
+    saved = dict(urf.PROVIDERS["abuseipdb"])
+    urf.PROVIDERS["abuseipdb"].update(limit=9, interval=0.0)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            kd = keydir(d, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+            db = urf.open_db(d)
+            for i in range(5):
+                _expired(db, "abuseipdb", f"8.8.1.{i}", "ip", "suspicious", clock.t)
+            urf.enqueue(db, _ips(1, 5, 1), clock.t, set(), set(), {"abuseipdb"})
+            db.commit()
+            db.close()
+            fake = _found_nothing()
+            urf.http, old = fake, urf.http
+            try:
+                # The default share: its slot finds nothing else to take.
+                urf.lookup_pass(d, None, 3600, {"abuseipdb"}, kd, sleep=clock.sleep, clock=clock)
+            finally:
+                urf.http = old
+            assert len(_asked(fake)) == 3
+    finally:
+        urf.PROVIDERS["abuseipdb"] = saved
+
+
+def test_candidates_says_when_each_value_was_seen_last(monkeypatch):
+    class Es(Composite):
+        def req(self, method, path, body):
+            aggs = body["aggs"]["v"]
+            if "composite" in aggs:
+                return super().req(method, path, body)
+            if aggs["terms"]["field"] != "source.ip":
+                return {"aggregations": {"v": {"buckets": []}}}
+            assert body["aggs"]["v"]["aggs"]["last"] == {"max": {"field": "@timestamp"}}
+            bucket = {"key": "8.8.4.21", "doc_count": 3, "last": {"value": 1_800_000_000_000}}
+            return {"aggregations": {"v": {"buckets": [bucket]}}}
+
+    monkeypatch.setattr(urf.K, "es_from_env", lambda: Es([]))
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "candidates.json")
+        assert urf.main(["candidates", "--root", d, "--out", out]) == 0
+        (got,) = json.loads(Path(out).read_text())["candidates"]
+    assert got["last_seen"] == 1_800_000_000
+
+
+def test_a_candidate_with_a_figure_that_is_none_is_left_out(tmp_path):
+    good = {"type": "ip", "value": "8.8.8.8", "priority": 2, "last_seen": 1.5}
+    bad = [{**good, "priority": "2"}, {**good, "last_seen": None}, {**good, "last_seen": [1]}]
+    path = tmp_path / "cands.json"
+    path.write_text(json.dumps({"candidates": [*bad, {**good, "priority": float("inf")}, good]}))
+    assert urf.read_candidates(str(path)) == [good]
