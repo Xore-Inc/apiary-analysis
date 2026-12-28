@@ -41,7 +41,11 @@ Commands:
   validate  [--key-dir D]            one harmless call per key, valid / invalid
                                      / rate-limited, no key in the output
   fetch     --root R [--sources ..]  feeds into R/upstream/<source>/<version>/
+  sandbox-addresses --out FILE DIR.. (host, no network) the public addresses the
+                                     sandbox result files name, nothing else
   candidates --out FILE              (ES client network) public source IPs,
+                                     the servers captured download URLs name,
+                                     the addresses sandbox runs carry or contact,
                                      payload hashes and DNS-decoy domains seen
   lookup    --root R --candidates F  (host with internet) queue pass, writes
                                      R/reputation/export/*.jsonl + status files
@@ -61,9 +65,11 @@ import hashlib
 import importlib.util
 import ipaddress
 import json
+import math
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 import urllib.error
@@ -467,60 +473,92 @@ _NON_PUBLIC = [
         "2001:db8::/32",
         "64:ff9b::/96",
         "::ffff:0:0/96",
+        # An IPv4 address in an IPv6 form (6to4, Teredo): it can be one of ours.
+        "2002::/16",
+        "2001::/32",
     )
 ]
 
+# The fleet's own addresses, each a network: a range counts whole.
+Own = frozenset[ipaddress.IPv4Network | ipaddress.IPv6Network]
 
-def own_addresses(extra: str = "") -> set[str]:
+
+def networks(text: str) -> Own:
+    """The addresses and ranges in a comma separated text; anything else is
+    left out."""
+    out = set()
+    for part in text.split(","):
+        try:
+            out.add(ipaddress.ip_network(part.strip(), strict=False))
+        except ValueError:
+            continue
+    return frozenset(out)
+
+
+def is_own(ip, own: Own) -> bool:
+    return any(ip.version == net.version and ip in net for net in own)
+
+
+def own_file(name: str) -> tuple[str, str]:
+    """(content as one comma separated line, what is wrong with the file). A
+    file that is not there has no content; whether that is wrong, the caller
+    says."""
+    try:
+        with open(os.path.join(KEY_DIR, name), encoding="utf-8") as f:  # operator files
+            return f.read().replace("\n", ","), ""
+    except FileNotFoundError:
+        return "", ""
+    except (OSError, UnicodeDecodeError) as e:
+        return "", f"{name} cannot be read ({type(e).__name__})"
+
+
+OWN_FILES = ("feeds-own-ips", "feeds-own-ips.extra")
+
+
+def own_addresses(extra: str = "") -> Own:
     """The fleet's own addresses: HONEYPOT_SELF_IPS / ES_HOME_NET / PUBLIC_IP /
     APIARY_OWN_IPS (comma separated), /etc/apiary/feeds-own-ips and .extra."""
-    raw = (
-        ",".join(
-            os.environ.get(k, "")
-            for k in ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS")
-        )
-        + ","
-        + extra
-    )
+    names = ("HONEYPOT_SELF_IPS", "ES_HOME_NET", "PUBLIC_IP", "APIARY_OWN_IPS")
     # feeds-own-ips is written by install-upstream-feeds.sh (stacks' .env + this
     # host's addresses); feeds-own-ips.extra is the operator's own list (the VPS's
     # public addresses, ...) and is never overwritten.
-    for name in ("feeds-own-ips", "feeds-own-ips.extra"):
-        try:
-            with open(os.path.join(KEY_DIR, name), encoding="utf-8") as f:  # operator files
-                raw += "," + f.read().replace("\n", ",")
-        except OSError:
-            pass
-    out = set()
-    for part in raw.split(","):
-        part = part.strip().split("/")[0]
-        try:
-            out.add(str(ipaddress.ip_address(part)))
-        except ValueError:
-            continue
-    return out
+    files = [own_file(name)[0] for name in OWN_FILES]
+    return networks(",".join([*(os.environ.get(k, "") for k in names), extra, *files]))
+
+
+def own_problem() -> str:
+    """Why nothing may be asked about: without the list of our own addresses
+    nobody can say that an address is not ours. Empty when all is well."""
+    problems = [problem for _, problem in map(own_file, OWN_FILES) if problem]
+    if not problems and not own_addresses():
+        problems = ["there is no list of our own addresses"]
+    if problems:
+        return f"nothing is looked up: {'; '.join(problems)} (feeds/install-upstream-feeds.sh writes it to {KEY_DIR})"
+    return ""
 
 
 def own_domains() -> set[str]:
-    raw = os.environ.get("APIARY_OWN_DOMAINS", "")
-    try:
-        with open(
-            os.path.join(KEY_DIR, "feeds-own-domains"), encoding="utf-8"
-        ) as f:  # operator file
-            raw += "," + f.read().replace("\n", ",")
-    except OSError:
-        pass
+    raw = os.environ.get("APIARY_OWN_DOMAINS", "") + "," + own_file("feeds-own-domains")[0]
     return {d.strip().lower().strip(".") for d in raw.split(",") if d.strip()}
 
 
-def lookupable_ip(text: str, own: set[str]) -> bool:
+def public_address(text: str, own: Own) -> str | None:
+    """An address that may be asked about, as it is always written; None for
+    one of ours, a private or reserved one, one with a zone (what stands behind
+    the % is free text) and anything that is no address."""
     try:
         ip = ipaddress.ip_address(text.strip())
     except ValueError:
-        return False
-    if str(ip) in own or ip.is_multicast or ip.is_unspecified:
-        return False
-    return not any(ip in net for net in _NON_PUBLIC if net.version == ip.version)
+        return None
+    if getattr(ip, "scope_id", None) is not None or ip.is_multicast or ip.is_unspecified:
+        return None
+    if is_own(ip, own) or any(ip in net for net in _NON_PUBLIC if net.version == ip.version):
+        return None
+    return str(ip)
+
+
+def lookupable_ip(text: str, own: Own) -> bool:
+    return public_address(text, own) is not None
 
 
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -544,6 +582,8 @@ INTERNAL_TLDS = {
 
 
 def lookupable_domain(text: str, owns: set[str]) -> bool:
+    if not owns:  # nobody can say that it is not ours
+        return False
     d = text.strip().lower().strip(".")
     if not DOMAIN.match(d) or d.rsplit(".", 1)[-1] in INTERNAL_TLDS:
         return False
@@ -555,7 +595,7 @@ def lookupable_domain(text: str, owns: set[str]) -> bool:
     return not any(d == o or d.endswith("." + o) for o in owns)
 
 
-def lookupable(itype: str, value: str, own: set[str], domains: set[str]) -> bool:
+def lookupable(itype: str, value: str, own: Own, domains: set[str]) -> bool:
     if itype == "ip":
         return lookupable_ip(value, own)
     if itype == "sha256":
@@ -677,12 +717,18 @@ def parse_asndrop(text: str) -> list[dict]:
             continue
         if not isinstance(d, dict) or type(d.get("asn")) is not int:
             continue
+        if not 0 < d["asn"] < 1 << 32:
+            continue
         rows.append(
             {
                 "type": "asn",
                 "value": str(d["asn"]),
                 "threat": f"network on Spamhaus ASN-DROP: {str(d.get('asname', ''))[:120]}",
-                "tags": [str(t) for t in (d.get("rir"), d.get("cc")) if t],
+                "tags": [
+                    t
+                    for t in (d.get("rir"), d.get("cc"))
+                    if isinstance(t, str) and 0 < len(t) <= 20
+                ],
                 "reference": "https://www.spamhaus.org/drop/",
             }
         )
@@ -862,7 +908,7 @@ def dedupe(rows: list[dict]) -> list[dict]:
     return out
 
 
-def private_overlap(row: dict, own: set[str]) -> bool:
+def private_overlap(row: dict, own: Own) -> bool:
     """A feed row that covers a private range or one of the fleet's own
     addresses is dropped: it would mark the fleet itself."""
     if row["type"] not in ("ip", "cidr"):
@@ -873,11 +919,7 @@ def private_overlap(row: dict, own: set[str]) -> bool:
         return True
     if any(net.overlaps(p) for p in _NON_PUBLIC if p.version == net.version):
         return True
-    return any(
-        ipaddress.ip_address(a) in net
-        for a in own
-        if ipaddress.ip_address(a).version == net.version
-    )
+    return any(net.overlaps(mine) for mine in own if mine.version == net.version)
 
 
 # ---- fetch ------------------------------------------------------------------
@@ -971,7 +1013,7 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
     return dedupe(rows), [manifest_entry, events_entry], digest
 
 
-def fetch_feed(root: str, source: str, own: set[str], abusech_key_path: str) -> str:
+def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
     d = FEEDS[source]
     raws: list[tuple[str, Resp]] = []
     published = ""
@@ -1962,7 +2004,12 @@ def read_candidates(path: str) -> list[dict]:
     return [
         c
         for c in data.get("candidates", [])
-        if c.get("type") in ("ip", "sha256", "domain") and c.get("value")
+        if c.get("type") in ("ip", "sha256", "domain")
+        and c.get("value")
+        and all(
+            isinstance(c.get(k, 0), int | float) and math.isfinite(c.get(k, 0))
+            for k in ("priority", "last_seen", "first_seen")
+        )
     ]
 
 
@@ -2017,6 +2064,15 @@ def save_cursor(candidates_path: str) -> None:
     os.replace(path + ".tmp", path)
 
 
+# An indicator whose outdated answer was a warning is queued with this plus the
+# time it was last seen, so it can be told apart and taken in that order
+# (APIARY#4541). Above any event count and any timestamp. Such warnings are
+# looked up before anything else, but together they take at most this share of a
+# service's budget.
+WARNED = 1e12
+WARNED_SHARE = 3
+
+
 def priority_for(spec: dict, candidate: dict, ts: float) -> float:
     if spec.get("newest_first"):
         return float(candidate.get("first_seen") or ts)
@@ -2027,7 +2083,7 @@ def enqueue(
     db,
     candidates: list[dict],
     ts: float,
-    own: set[str],
+    own: Own,
     domains: set[str],
     only: set[str] | None,
 ) -> int:
@@ -2045,14 +2101,17 @@ def enqueue(
             if t not in spec["types"] or not lookupable(t, v, own, domains):
                 continue
             hit = db.execute(
-                "SELECT expires_at FROM cache WHERE source=? AND indicator=?", (name, v)
+                "SELECT expires_at, verdict FROM cache WHERE source=? AND indicator=?", (name, v)
             ).fetchone()
             if hit and hit[0] > ts:
                 continue
+            priority = priority_for(spec, c, ts)
+            if hit and hit[1] in ("malicious", "suspicious"):
+                priority = WARNED + float(c.get("last_seen") or ts)
             db.execute(
                 "INSERT INTO queue(source, indicator, itype, priority, queued_at, next_try) VALUES(?,?,?,?,?,0) "
                 "ON CONFLICT(source, indicator) DO UPDATE SET priority=excluded.priority",
-                (name, v, t, priority_for(spec, c, ts), ts),
+                (name, v, t, priority, ts),
             )
             n += 1
     # Expiry only drops the request. It never writes a verdict. The number
@@ -2154,7 +2213,7 @@ def do_lookup(
     value: str,
     key: str | None,
     ts: float,
-    own: set[str],
+    own: Own,
     domains: set[str],
 ) -> tuple[str, dict | None, Resp | None]:
     """One lookup. Returns (outcome, doc, response): ok, rate, auth, retry, skip."""
@@ -2191,15 +2250,49 @@ def do_lookup(
     return "retry", None, r
 
 
-_PICK = "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
+_PICK = (
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority<1e12 ORDER BY "
+)
+WARNED_FIRST = (
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority>=1e12 ORDER BY priority DESC LIMIT 1"
+)
 BUSIEST_FIRST = _PICK + "priority DESC, queued_at ASC LIMIT 1"
 OLDEST_FIRST = _PICK + "queued_at ASC, priority DESC LIMIT 1"
 # priority is the first sighting here; what another source already found is last.
 NEWEST_UNKNOWN_FIRST = (
-    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? ORDER BY "
+    "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
+    "AND priority<1e12 ORDER BY "
     "EXISTS(SELECT 1 FROM cache c WHERE c.indicator=queue.indicator AND c.source<>queue.source "
     "AND c.found=1), priority DESC, queued_at DESC LIMIT 1"
 )
+
+
+def warned_allowed(db, name: str, ts: float) -> bool:
+    """Whether outdated warnings may still take a lookup of this service: they
+    have used less than their share of its window's (and day's) budget."""
+    spec, counter = PROVIDERS[name], f"{name}:warned"
+    if used(db, counter, spec["window"], ts) >= daily_limit(db, name, ts)[0] // WARNED_SHARE:
+        return False
+    cap = spec.get("day_cap")
+    return not cap or used(db, counter, "day", ts) < max(1, cap // WARNED_SHARE)
+
+
+def next_queued(db, name: str, order: str, ts: float) -> tuple[tuple | None, bool]:
+    """The next entry of `name` and whether it is an outdated warning: those
+    first while their share lasts, except in the slot of the longest waiting,
+    which takes one only when nothing else waits."""
+    allowed = warned_allowed(db, name, ts)
+    if allowed and order != OLDEST_FIRST:
+        row = db.execute(WARNED_FIRST, (name, ts)).fetchone()
+        if row:
+            return row, True
+    row = db.execute(order, (name, ts)).fetchone()
+    if row or not allowed:
+        return row, False
+    row = db.execute(WARNED_FIRST, (name, ts)).fetchone()
+    return row, bool(row)
 
 
 def lookup_pass(
@@ -2286,12 +2379,12 @@ def lookup_pass(
             order = OLDEST_FIRST if waiting else BUSIEST_FIRST
             if spec.get("newest_first"):
                 order = NEWEST_UNKNOWN_FIRST
-            row = db.execute(order, (name, ts)).fetchone()
+            row, warned = next_queued(db, name, order, ts)
             if not row:
                 continue
             due = next_ok[name]
             if due <= ts:
-                pick = (name, row, waiting)
+                pick = (name, row, waiting and not warned, warned)
                 break
             wait = due if wait is None else min(wait, due)
         if not pick:
@@ -2299,7 +2392,7 @@ def lookup_pass(
                 break
             sleep(max(0.0, wait - ts))
             continue
-        name, (value, itype, _), waiting = pick
+        name, (value, itype, _), waiting, warned = pick
         spec = PROVIDERS[name]
         hit = db.execute(
             "SELECT expires_at FROM cache WHERE source=? AND indicator=?", (name, value)
@@ -2311,6 +2404,8 @@ def lookup_pass(
         outcome, doc, resp = do_lookup(db, name, itype, value, active[name], ts, own, domains)
         if waiting and outcome != "skip":
             bump(db, f"{name}:waiting", ts)
+        if warned and outcome != "skip":
+            bump(db, f"{name}:warned", ts)
         next_ok[name] = clock() + spec["interval"]
         if resp is not None:
             ri = rate_info(resp.headers)
@@ -2501,8 +2596,32 @@ def write_lookup_status(root: str, name: str, row: dict) -> None:
     os.replace(K.confined(root, path + ".tmp"), K.confined(root, path))
 
 
+def refused_without_own_list(root: str | None = None, only: set[str] | None = None) -> bool:
+    """Says that nothing is asked, on the job's output and at every provider."""
+    why = own_problem()
+    if not why:
+        if not own_domains():
+            print("no list of our own domains: no domain is looked up", file=sys.stderr)
+        return False
+    print(why, file=sys.stderr)
+    for name in PROVIDERS if root else ():
+        if not only or name in only:
+            row = {
+                "owner": "reputation",
+                "kind": "lookup",
+                "source": name,
+                "status": "failed",
+                "last_attempt_at": now_s(),
+                "last_error": why,
+            }
+            write_lookup_status(root, name, row)
+    return True
+
+
 def cmd_lookup(a) -> int:
     only = set(a.only.split(",")) if a.only else None
+    if refused_without_own_list(a.root, only):
+        return 2
     rep = lookup_pass(
         a.root,
         a.candidates,
@@ -2522,6 +2641,149 @@ def cmd_lookup(a) -> int:
 EVENT_INDICES = (
     "honeypot-v2-*,suricata-v2-*,zeek-v1-*,zeek-proxy-v1-*,huginn-v1-*,traefik-v1-*,portbridge-v2-*"
 )
+
+
+LAST_SEEN = {"last": {"max": {"field": "@timestamp"}}}
+
+
+def last_seen(bucket: dict) -> dict:
+    """The candidate field saying when a bucket's value was seen last."""
+    ms = (bucket.get("last") or {}).get("value")
+    return {"last_seen": ms / 1000} if ms else {}
+
+
+DOWNLOAD_SCHEMES = ("http", "https", "ftp", "tftp")
+DOWNLOAD_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_download.failed")
+# Addresses from the sandbox result files, and their weight as candidates: what a
+# sample carries weighs like a captured payload; what a run tried to reach waits
+# at the back (much of that is the guest system's own traffic).
+SANDBOX_ADDRESSES = (("carried", 50), ("contacted", 1))
+SANDBOX_FILE = "sandbox-addresses.json"
+# The contacted addresses of a run are kept only up to this many. A larger number
+# is taken to be a scanning sample's targets or the guest system's own traffic,
+# neither of them hosts the sample depends on.
+SCAN_ADDRESSES = 20
+# What a file carries is written by whoever made it: at most this many of its
+# addresses, so that one sample does not fill the small budgets.
+CARRIED_ADDRESSES = 20
+# At most this many download servers for one source address in a pass, for the
+# same reason: a session can name any number of them.
+SERVERS_PER_SOURCE = 10
+SANDBOX_CACHE = "sandbox-addresses-cache.json"
+SANDBOX_RESULT_MAX = 32 << 20
+SANDBOX_DAYS = 30
+
+
+def download_server(url: str) -> str | None:
+    """The address a captured download URL names, or None: a host name is left
+    out (only a literal address is queued from a URL)."""
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+        if parts.scheme.lower() not in DOWNLOAD_SCHEMES or not parts.hostname:
+            return None
+        return str(ipaddress.ip_address(parts.hostname))
+    except ValueError:
+        return None
+
+
+def public_addresses(values, own: Own = frozenset()) -> list[str]:
+    """The public addresses among `values`, each once and in their order."""
+    if not isinstance(values, list):
+        return []
+    found = (public_address(str(v), own) for v in values)
+    return list(dict.fromkeys(ip for ip in found if ip))
+
+
+def read_result(d: str, name: str) -> tuple[os.stat_result, dict] | None:
+    """One sandbox result file. The folder belongs to the sandbox, this runs as
+    root: only a plain file is opened, what was opened is what is checked, and a
+    pipe put in its place does not hold the job."""
+    fd = os.open(
+        os.path.join(d, os.path.basename(name)),
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+    )
+    with open(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SANDBOX_RESULT_MAX:
+            return None
+        data = f.read(SANDBOX_RESULT_MAX + 1)
+    if len(data) > SANDBOX_RESULT_MAX:
+        return None
+    return st, json.loads(data)
+
+
+def result_addresses(run: dict) -> dict[str, list[str]]:
+    carried = public_addresses((run.get("iocs") or {}).get("static_remote_ips"))
+    contacted = public_addresses((run.get("network_summary") or {}).get("remote_ips"))
+    return {
+        "carried": carried[:CARRIED_ADDRESSES],
+        "contacted": contacted if len(contacted) <= SCAN_ADDRESSES else [],
+    }
+
+
+def sandbox_addresses(
+    dirs: list[str], now: float, own: Own = frozenset(), known: dict | None = None
+) -> tuple[dict[str, dict[str, list]], dict]:
+    """The public addresses the sandbox result files of the last days name, with
+    the number of runs naming each and the newest of those files' times. Only
+    addresses and these two figures leave this function. `known` is what the
+    last pass read, by file with its time and size; the second value is that for
+    the next one."""
+    out: dict[str, dict[str, list]] = {kind: {} for kind, _ in SANDBOX_ADDRESSES}
+    read: dict = {}
+    for d in dirs:
+        try:
+            entries = sorted(os.scandir(d), key=lambda x: x.name)
+        except OSError as e:
+            print(f"sandbox results {d} not readable ({e.strerror}), skipped", file=sys.stderr)
+            continue
+        for entry in entries:
+            if not entry.name.endswith(".json") or entry.name == "status.json":
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(st.st_mode) or st.st_mtime < now - SANDBOX_DAYS * 86400:
+                    continue
+                key = [st.st_mtime_ns, st.st_size]
+                before = (known or {}).get(entry.path)
+                if isinstance(before, dict) and before.get("file") == key:
+                    found = before
+                else:
+                    result = read_result(d, entry.name)
+                    if result is None:
+                        continue
+                    st = result[0]
+                    key = [st.st_mtime_ns, st.st_size]
+                    found = {"file": key, **result_addresses(result[1])}
+            except (OSError, ValueError, AttributeError, RecursionError):
+                continue
+            read[entry.path] = found
+            for kind in out:
+                for ip in public_addresses(found.get(kind), own):
+                    n, seen = out[kind].get(ip, (0, 0))
+                    out[kind][ip] = [n + 1, max(seen, int(st.st_mtime))]
+    return out, read
+
+
+def cmd_sandbox_addresses(a) -> int:
+    out = os.path.abspath(a.out)
+    root = os.path.dirname(out)
+    cache = os.path.join(root, SANDBOX_CACHE)
+    try:
+        with K.confined_open(root, cache) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    found, read = sandbox_addresses(
+        a.dirs, time.time(), own_addresses(), known if isinstance(known, dict) else {}
+    )
+    with K.confined_open(root, out, "w") as f:
+        json.dump(found, f)
+    with K.confined_open(root, cache, "w") as f:
+        os.fchmod(f.fileno(), 0o600)  # not yet without our own addresses
+        json.dump(read, f)
+    print(json.dumps({"sandbox_addresses": {k: len(v) for k, v in found.items()}}))
+    return 0
 
 
 def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], dict]:
@@ -2553,7 +2815,7 @@ def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], 
                     "must_not": [{"term": {"honeypot.internal_probe": True}}],
                 }
             },
-            "aggs": {"v": {"composite": composite}},
+            "aggs": {"v": {"composite": composite, "aggs": LAST_SEEN}},
         },
     )
     page = res["aggregations"]["v"]
@@ -2562,6 +2824,8 @@ def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], 
 
 
 def cmd_candidates(a) -> int:
+    if refused_without_own_list():
+        return 2
     es = K.es_from_env()
     own, domains = own_addresses(), own_domains()
     base = {
@@ -2576,7 +2840,10 @@ def cmd_candidates(a) -> int:
     ips = es.req(
         "POST",
         f"/{EVENT_INDICES}/_search",
-        {**base, "aggs": {"v": {"terms": {"field": "source.ip", "size": a.ips}}}},
+        {
+            **base,
+            "aggs": {"v": {"terms": {"field": "source.ip", "size": a.ips}, "aggs": LAST_SEEN}},
+        },
     )
     hashes = es.req(
         "POST",
@@ -2587,7 +2854,7 @@ def cmd_candidates(a) -> int:
             "aggs": {
                 "v": {
                     "terms": {"field": "file.hash.sha256", "size": a.hashes},
-                    "aggs": {"first": {"min": {"field": "@timestamp"}}},
+                    "aggs": {"first": {"min": {"field": "@timestamp"}}, **LAST_SEEN},
                 }
             },
         },
@@ -2605,7 +2872,39 @@ def cmd_candidates(a) -> int:
                     ]
                 }
             },
-            "aggs": {"v": {"terms": {"field": "honeypot.query", "size": a.domains}}},
+            "aggs": {
+                "v": {"terms": {"field": "honeypot.query", "size": a.domains}, "aggs": LAST_SEEN}
+            },
+        },
+    )
+    urls = es.req(
+        "POST",
+        "/honeypot-v2-*/_search",
+        {
+            "size": 0,
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"range": {"@timestamp": {"gte": "now-7d"}}},
+                        # Downloads only: other decoys write the address they
+                        # were asked for into the same field.
+                        {"term": {"event.sensor": "cowrie"}},
+                        {"terms": {"honeypot.eventid": list(DOWNLOAD_EVENTS)}},
+                        {"exists": {"field": "honeypot.url"}},
+                    ],
+                    "must_not": [{"term": {"honeypot.internal_probe": True}}],
+                }
+            },
+            "aggs": {
+                "v": {
+                    "terms": {"field": "honeypot.url", "size": a.urls},
+                    "aggs": {
+                        "last": {"max": {"field": "@timestamp"}},
+                        "from": {"terms": {"field": "source.ip", "size": 10}},
+                        "sources": {"cardinality": {"field": "source.ip"}},
+                    },
+                }
+            },
         },
     )
     rare, cursor = (
@@ -2619,10 +2918,12 @@ def cmd_candidates(a) -> int:
     for b in rare:
         ip = str(b["key"]["ip"])
         if lookupable_ip(ip, own):
-            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"]})
+            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"], **last_seen(b)})
     for b in ips["aggregations"]["v"]["buckets"]:
         if lookupable_ip(str(b["key"]), own):
-            cands.append({"type": "ip", "value": str(b["key"]), "priority": b["doc_count"]})
+            cands.append(
+                {"type": "ip", "value": str(b["key"]), "priority": b["doc_count"], **last_seen(b)}
+            )
     for b in hashes["aggregations"]["v"]["buckets"]:
         v = str(b["key"]).lower()
         if SHA256.match(v):
@@ -2633,12 +2934,57 @@ def cmd_candidates(a) -> int:
                     "value": v,
                     "priority": b["doc_count"] * 50,  # a captured payload outranks a scanner
                     **({"first_seen": first / 1000} if first else {}),
+                    **last_seen(b),
                 }
             )
     for b in dom.get("aggregations", {}).get("v", {}).get("buckets", []):
         v = str(b["key"]).lower().strip(".")
         if lookupable_domain(v, domains):
-            cands.append({"type": "domain", "value": v, "priority": b["doc_count"]})
+            cands.append({"type": "domain", "value": v, "priority": b["doc_count"], **last_seen(b)})
+    # The servers downloads are fetched from (APIARY#4541): few, and worth more
+    # than a scanner, like a captured payload. Last, so their priority holds.
+    # They weigh by how many sources named them, not by how often one did, and
+    # one source gets only so many of them in.
+    named: dict[str, set[str]] = {}
+    namers: dict[str, set[str]] = {}
+    servers: dict[str, int] = {}
+    seen: dict[str, float] = {}  # when each of them was named last
+    for b in urls.get("aggregations", {}).get("v", {}).get("buckets", []):
+        ip = download_server(str(b["key"]))
+        if ip and lookupable_ip(ip, own):
+            sources = [str(x["key"]) for x in (b.get("from") or {}).get("buckets", [])] or [""]
+            for source in sources:
+                of_source = named.setdefault(source, set())
+                if len(of_source) < SERVERS_PER_SOURCE:
+                    of_source.add(ip)
+            if not any(ip in named[source] for source in sources):
+                continue
+            namers.setdefault(ip, set()).update(sources)
+            many = int((b.get("sources") or {}).get("value") or 1)
+            servers[ip] = max(servers.get(ip, 0), 50 * max(many, len(namers[ip])))
+            seen[ip] = max(seen.get(ip, 0), ((b.get("last") or {}).get("value") or 0) / 1000)
+    # What detonated samples carry or tried to reach, as `sandbox-addresses`
+    # wrote it: this job never sees a result document.
+    try:
+        with K.confined_open(a.root, os.path.join(a.root, SANDBOX_FILE)) as f:
+            runs = json.load(f)
+    except (OSError, ValueError):
+        runs = {}
+    for kind, weight in SANDBOX_ADDRESSES:
+        for ip, (n, at) in runs.get(kind, {}).items():
+            if lookupable_ip(ip, own):
+                servers[ip] = max(servers.get(ip, 0), n * weight)
+                seen[ip] = max(seen.get(ip, 0), at)
+    # The queue keeps the last entry given for an address: one that is also a
+    # source keeps the higher priority and the later time.
+    best: dict[str, int] = {}
+    for c in cands:
+        if c["type"] == "ip":
+            best[c["value"]] = max(best.get(c["value"], 0), c["priority"])
+            seen[c["value"]] = max(seen.get(c["value"], 0), c.get("last_seen", 0))
+    for ip, p in servers.items():
+        last = {"last_seen": seen[ip]} if seen.get(ip) else {}
+        cands.append({"type": "ip", "value": ip, "priority": max(p, best.get(ip, 0)), **last})
     out = {"generated_at": now_s(), "candidates": cands}
     if cursor:
         out["rare_cursor"] = cursor
@@ -2800,7 +3146,11 @@ def main(argv=None) -> int:
     c.add_argument("--ips", type=int, default=1500)
     c.add_argument("--hashes", type=int, default=500)
     c.add_argument("--domains", type=int, default=150)
+    c.add_argument("--urls", type=int, default=2000, help="captured download URLs read for servers")
     c.add_argument("--rare", type=int, default=200, help="quiet addresses per run; 0: none")
+    sa = sub.add_parser("sandbox-addresses")
+    sa.add_argument("--out", required=True)
+    sa.add_argument("dirs", nargs="+", help="sandbox result directories")
     lk = sub.add_parser("lookup")
     lk.add_argument("--root", required=True)
     lk.add_argument("--candidates", default="")
@@ -2821,6 +3171,7 @@ def main(argv=None) -> int:
             "validate": cmd_validate,
             "fetch": cmd_fetch,
             "candidates": cmd_candidates,
+            "sandbox-addresses": cmd_sandbox_addresses,
             "lookup": cmd_lookup,
             "load": cmd_load,
         }[a.cmd](a)
