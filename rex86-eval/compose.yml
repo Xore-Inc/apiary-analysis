@@ -25,7 +25,7 @@
 # guard in rex86_common.sh -- do not run two of them at once.
 services:
   rex86-eval:
-    image: ghcr.io/xore-inc/base-cuda:13.5.1-devel-ubuntu24.04@sha256:a81814ff9568c7523eab173ab5440f09e4f749476a49df6560fcd84a5cc21995
+    image: ghcr.io/xore-inc/base-cuda:13.5.1-devel-ubuntu24.04@sha256:20c2e03d5d9012092e327dfddcd41fff19f32fa4c01f2ea38719d3096e8fffc5
     container_name: rex86-eval
     working_dir: /work
     shm_size: "16gb"
