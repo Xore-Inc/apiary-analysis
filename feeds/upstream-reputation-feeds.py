@@ -1646,17 +1646,19 @@ def p_hybrid(itype, value, r: Resp):
         if v in ("whitelisted", "no specific threat")
         else "unknown"
     )
+    score = j.get("threat_score")
     return _doc(
         True,
         verdict,
-        j.get("threat_score"),
-        f"Hybrid Analysis verdict '{v or 'none'}', threat score {j.get('threat_score')}",
+        score,
+        f"Hybrid Analysis verdict '{v or 'none'}'"
+        + (f", threat score {score}" if score is not None else ""),
         tags=j.get("tags") or [],
         malware=[j.get("vx_family") or ""],
         reference=ref,
         details={
             "verdict": v,
-            "threat_score": j.get("threat_score"),
+            "threat_score": score,
             "av_detect": j.get("av_detect"),
             "type": _clip(j.get("type_short") or j.get("type"), 60),
             "last_multi_scan": j.get("last_multi_scan"),

@@ -804,6 +804,18 @@ def test_provider_parsers_map_to_the_four_verdicts():
         == "malicious"
     )
     assert urf.p_hybrid("sha256", SHA, j({}, 404))["found"] is False
+    # A score the service does not send is left out of the sentence; 0 is a score.
+    clean = {"verdict": "no specific threat"}
+    for answer, end in (
+        (clean, "'no specific threat'"),
+        ({**clean, "threat_score": None}, "'no specific threat'"),
+        ({**clean, "threat_score": 0}, "'no specific threat', threat score 0"),
+        ({**clean, "threat_score": 42}, "'no specific threat', threat score 42"),
+    ):
+        got = urf.p_hybrid("sha256", SHA, j(answer))
+        assert got["summary"] == f"Hybrid Analysis verdict {end}"
+        assert got["verdict"] == "benign"
+        assert got["score"] == got["details"]["threat_score"] == answer.get("threat_score")
     assert (
         urf.p_malshare("sha256", SHA, j({"SHA256": SHA, "F_TYPE": "PE32"}))["verdict"]
         == "malicious"
