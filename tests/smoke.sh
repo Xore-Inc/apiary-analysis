@@ -35,6 +35,29 @@ case $name in
   yara-scanner)
     offline --entrypoint yara "$IMAGE" -w /rules/index.yar /bin/busybox >/dev/null
     ;;
+  document-pages)
+    # With the rights the service gets in stacks/payload-analysis, on a harmless document.
+    mkdir "$work/in"
+    PYTHONPATH=payload-analysis/document-pages python3 -c \
+      'import sys, sample_pdf; sys.stdout.buffer.write(sample_pdf.pdf([sample_pdf.TEXT, b""]))' >"$work/document"
+    digest=$(sha256sum "$work/document" | cut -d' ' -f1)
+    mv "$work/document" "$work/in/$digest"
+    chmod 755 "$work"
+    docker run -d --name "$box" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+      --cap-add DAC_READ_SEARCH --cap-add SETUID --cap-add SETGID --cap-add KILL --memory 2g --pids-limit 64 \
+      --tmpfs /tmp --tmpfs /pages -v "$work/in:/payloads/in:ro,z" -e PAGES_PAYLOAD_ROOTS=/payloads/in "$IMAGE" >/dev/null
+    for _ in $(seq 30); do
+      if docker exec "$box" test -e "/pages/$digest.json"; then break; fi
+      sleep 1
+    done
+    docker exec "$box" cat "/pages/$digest.json" | tee "$work/manifest"
+    grep -q '"state": "complete", "pages_total": 2' "$work/manifest"
+    # The drawing process is nobody, and a hanging one can be ended.
+    docker exec "$box" python3 -c 'import pathlib, pages
+out = pages.run(["id", "-u"], pathlib.Path("/app/pages.py"), 9)[1]
+assert out == b"65534\n", out
+assert pages.run(["sleep", "60"], pathlib.Path("/app/pages.py"), 1)[0] == -1'
+    ;;
   revdeck)
     serve 5000 /healthz --read-only --cap-drop ALL --tmpfs /tmp --tmpfs /data:mode=1777 \
       --tmpfs /var/log/revdeck:mode=1777 -e CHATS_DIR=/data/chats -e LOG_FILE=/var/log/revdeck/web.log "$IMAGE"

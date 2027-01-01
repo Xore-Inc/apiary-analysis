@@ -5,6 +5,9 @@ images:
   - image: auth-events-worker
     context: auth-events-worker
     smoke: tests/smoke.sh
+  - image: document-pages
+    context: payload-analysis/document-pages
+    smoke: tests/smoke.sh
   - image: ghidra
     context: ghidra/service
     smoke: tests/smoke.sh
