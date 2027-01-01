@@ -555,6 +555,49 @@ def test_repeated_429_on_a_spent_budget_is_unchanged_not_failed_but_other_429s_s
             urf.PROVIDERS["crowdsec"].update(saved)
 
 
+def test_a_provider_that_refuses_for_longer_than_an_answer_lasts_is_not_healthy():
+    # #100: Pulsedive refused every lookup for ten days (HTTP 429, six hours'
+    # back-off each time) and its row said "unchanged" all along.
+    spec = urf.PROVIDERS["pulsedive"]
+    assert (spec["window"], spec["day_cap"] * 30 <= spec["limit"] < 500) == ("month", True)
+    clock = Clock()
+    refuse = Fake(lambda url, n: (429, {"error": "limit"}, {"retry-after": "21600"}))
+    answer = Fake(lambda url, n: (404, {"error": "Indicator not found."}, {}))
+    with tempfile.TemporaryDirectory() as d:
+        kd = keydir(d, **{"pulsedrive-api-key": "PULSE-KEY-0003"})
+        root = os.path.join(d, "k")
+        os.makedirs(root)
+
+        def day(fake, n):
+            """One day of passes with work waiting; the row at its end."""
+            cands = [{"type": "ip", "value": f"8.9.{n}.{i}", "priority": i} for i in range(1, 30)]
+            for _ in range(4):
+                run_pass(root, kd, cands, fake, clock, only={"pulsedive"}, max_seconds=100)
+                clock.t += 6 * 3600 + 60
+            return json.loads(Path(root, "status", "pulsedive.json").read_text())
+
+        first = day(answer, 0)
+        assert first["status"] == "ok" and first["last_answer_at"]
+        rows = [day(refuse, n) for n in range(1, 10)]
+        assert "failed" not in [r["status"] for r in rows[:6]], "an answer is good for 7 days"
+        assert rows[-1]["status"] == "failed"
+        assert rows[-1]["last_error"].startswith(f"no answer since {first['last_answer_at']}")
+        # A miss is an answer: the clock starts again.
+        again = day(answer, 10)
+        assert again["status"] == "ok" and again["last_answer_at"] > first["last_answer_at"]
+
+
+def test_our_own_spent_budget_and_an_idle_provider_are_not_silence():
+    spec = {"ttl": 7 * 86400}
+    st = {"fails": 5, "last_ok": 1000.0, "last_error": "rate limited"}
+    late = 1000.0 + 8 * 86400
+    assert urf.not_answering(st, spec, {"remaining": 3}, 1, late)
+    assert not urf.not_answering(st, spec, {"remaining": 0}, 1, late)
+    assert not urf.not_answering(st, spec, {"remaining": 3}, 0, late)
+    assert not urf.not_answering({**st, "fails": 0}, spec, {"remaining": 3}, 1, late)
+    assert "never" in urf.not_answering({**st, "last_ok": 0}, spec, {"remaining": 3}, 1, late)
+
+
 def test_missing_key_is_disabled_not_failed():
     clock = Clock()
     with tempfile.TemporaryDirectory() as d:
@@ -804,6 +847,18 @@ def test_provider_parsers_map_to_the_four_verdicts():
         == "malicious"
     )
     assert urf.p_hybrid("sha256", SHA, j({}, 404))["found"] is False
+    # A score the service does not send is left out of the sentence; 0 is a score.
+    clean = {"verdict": "no specific threat"}
+    for answer, end in (
+        (clean, "'no specific threat'"),
+        ({**clean, "threat_score": None}, "'no specific threat'"),
+        ({**clean, "threat_score": 0}, "'no specific threat', threat score 0"),
+        ({**clean, "threat_score": 42}, "'no specific threat', threat score 42"),
+    ):
+        got = urf.p_hybrid("sha256", SHA, j(answer))
+        assert got["summary"] == f"Hybrid Analysis verdict {end}"
+        assert got["verdict"] == "benign"
+        assert got["score"] == got["details"]["threat_score"] == answer.get("threat_score")
     assert (
         urf.p_malshare("sha256", SHA, j({"SHA256": SHA, "F_TYPE": "PE32"}))["verdict"]
         == "malicious"
