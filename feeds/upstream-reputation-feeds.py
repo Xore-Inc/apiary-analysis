@@ -1952,8 +1952,12 @@ PROVIDERS: dict[str, dict] = {
         "key": "pulsedrive-api-key",
         "types": ("ip", "domain"),
         "interval": 3.0,
-        "limit": 40,
-        "window": "day",
+        # #100: the free plan is 50 lookups a day AND 500 a month. 40 a day spent the
+        # month in under two weeks, and every attempt after that drew a 429. Like
+        # crowdsec: a monthly budget below the quota, spread over the days.
+        "limit": 450,
+        "window": "month",
+        "day_cap": 15,
         "ttl": 7 * 86400,
         "neg_ttl": 3 * 86400,
         "api": "indicator.php",
@@ -2726,6 +2730,20 @@ def export_cache(root: str, db, ts: float) -> dict[str, int]:
     return counts
 
 
+def not_answering(st: dict, spec: dict, quota: dict, waiting: int, ts: float) -> str:
+    """Why a provider with work waiting counts as not answering, or "" (#100). A
+    refused lookup is not a failed pass, so days of refusals looked healthy. The
+    clock is the last answer, a miss included. Our own spent budget is no silence
+    of the provider's; idle is none either."""
+    if not waiting or quota["remaining"] == 0 or st["fails"] < 3:
+        return ""
+    if not st["last_ok"]:
+        return f"has never answered; {st['last_error']}"
+    if ts - st["last_ok"] <= spec["ttl"]:
+        return ""
+    return f"no answer since {iso(st['last_ok'])}; {st['last_error']}"
+
+
 def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
     exported = export_cache(root, db, ts)
     for name, spec in PROVIDERS.items():
@@ -2740,6 +2758,8 @@ def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
             status, err = "disabled", st["last_error"]
         elif st["key_status"] == "invalid":
             status, err = "failed", st["last_error"]
+        elif silent := not_answering(st, spec, quota, queue_n, ts):
+            status, err = "failed", silent
         elif st["fails"] >= 3 and quota_exhausted(db, name, ts):
             # #4468: repeated 429s on a spent budget are the provider working as
             # limited, not a failure. The pass had nothing it was allowed to
@@ -2763,6 +2783,7 @@ def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
             "licence": spec["licence"],
             "status": status,
             "last_attempt_at": iso(ts),
+            "last_answer_at": iso(st["last_ok"]) if st["last_ok"] else None,
             "last_error": err[:300],
             "quota": quota,
             "counts": {
