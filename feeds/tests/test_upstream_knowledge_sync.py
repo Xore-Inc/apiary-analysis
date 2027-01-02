@@ -467,7 +467,7 @@ def test_a_body_cut_off_midway_is_retried_and_ends_as_an_oserror(monkeypatch):
         uks.fetch_abusech("/nonexistent", "threatfox", "k" * 20)
         raise AssertionError("expected OSError")
     except OSError as e:
-        assert str(e) == "threatfox: ConnectionError"
+        assert str(e) == "threatfox: body cut off after 4 bytes"
 
 
 def test_an_abusech_export_retries_a_502_or_a_stall_but_not_a_403(monkeypatch):
@@ -481,7 +481,7 @@ def test_an_abusech_export_retries_a_502_or_a_stall_but_not_a_403(monkeypatch):
     def answers(seq):
         it = iter(seq)
 
-        def get(url, timeout=600, headers=None):
+        def get(url, timeout=600, headers=None, needs_length=False):
             a = next(it)
             if isinstance(a, BaseException):
                 raise a

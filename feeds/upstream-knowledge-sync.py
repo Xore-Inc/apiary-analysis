@@ -226,16 +226,43 @@ def safe_name(name: str) -> str:
     return name
 
 
-def http_get(url: str, timeout: int = 600, headers: dict | None = None) -> bytes:
+class CutOff(ConnectionError):
+    """A body that ended before its announced end. Its text never carries a URL."""
+
+
+def read_whole(resp, size: int | None = None) -> bytes:
+    """resp.read(size) that refuses a body ending before its announced end (#144).
+    A read of a given size returns what arrived and raises nothing, so the bytes
+    still announced are looked at. The caller asks for more than it accepts."""
+    try:
+        body = resp.read() if size is None else resp.read(size)
+    except http.client.IncompleteRead as e:
+        # Not an OSError: a cut-off body would skip the retry and the status record (#74).
+        raise CutOff(f"body cut off after {len(e.partial)} bytes") from None
+    if getattr(resp, "length", None) and (size is None or len(body) < size):
+        raise CutOff(f"body cut off after {len(body)} bytes")
+    return body
+
+
+def length_told(resp) -> bool:
+    """Whether the answer says where its body ends: a length, or chunks. Without
+    either, a connection that closes early looks like the end, and only the
+    content can tell."""
+    return getattr(resp, "length", 0) is not None or getattr(resp, "chunked", False)
+
+
+def http_get(
+    url: str, timeout: int = 600, headers: dict | None = None, needs_length: bool = False
+) -> bytes:
+    """`needs_length` is for a body that cannot show by itself that it is whole;
+    JSON and gzip can."""
     req = urllib.request.Request(
         checked_url(url), headers={"User-Agent": USER_AGENT, **(headers or {})}
     )
-    try:
-        with _OPENER.open(req, timeout=timeout) as resp:
-            return resp.read()
-    except http.client.IncompleteRead as e:
-        # Not an OSError: a cut-off body would skip the retry and the status record (#74).
-        raise ConnectionError(f"body cut off after {len(e.partial)} bytes") from None
+    with _OPENER.open(req, timeout=timeout) as resp:
+        if needs_length and not length_told(resp):
+            raise CutOff("sent without a length")
+        return read_whole(resp)
 
 
 # One stalled connection or one 5xx from a CDN edge used to cost a daily feed
@@ -248,13 +275,15 @@ FEED_TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 _sleep = time.sleep
 
 
-def http_get_retry(url: str, timeout: int = 120, headers: dict | None = None) -> bytes:
+def http_get_retry(
+    url: str, timeout: int = 120, headers: dict | None = None, needs_length: bool = False
+) -> bytes:
     """`http_get` with a bounded retry of transport errors (timeout, reset) and
     transient statuses. A 4xx other than 429 is raised at once (a bad key or a
     moved export is not transient). The error text never carries the URL."""
     for attempt in range(1, FEED_ATTEMPTS + 1):
         try:
-            return http_get(url, timeout=timeout, headers=headers)
+            return http_get(url, timeout=timeout, headers=headers, needs_length=needs_length)
         except urllib.error.HTTPError as e:
             if e.code not in FEED_TRANSIENT_STATUS or attempt == FEED_ATTEMPTS:
                 raise
@@ -421,10 +450,7 @@ def http_get_to(url: str, root: str, path: str, timeout: int = 3600) -> tuple[st
         _OPENER.open(req, timeout=timeout) as resp,
         confined_open(root, path + ".part", "wb") as out,
     ):
-        while True:
-            chunk = resp.read(1 << 20)
-            if not chunk:
-                break
+        while chunk := read_whole(resp, 1 << 20):
             digest.update(chunk)
             size += len(chunk)
             out.write(chunk)
@@ -1159,10 +1185,13 @@ def fetch_abusech(root: str, feed: str, key: str) -> str:
         raise PermissionError("no abuse.ch Auth-Key (see docs/OPERATIONS.md, upstream feeds)")
     url = ABUSECH_EXPORTS[feed].format(key=key)
     try:
-        data = fetch_export(url, feed) if feed == "urlhaus" else http_get_retry(url, timeout=120)
+        if feed == "urlhaus":
+            data = fetch_export(url, feed)
+        else:  # CSV rows: nothing in them says where the export ends
+            data = http_get_retry(url, timeout=120, needs_length=True)
     except urllib.error.HTTPError as e:
         raise ValueError(f"{feed}: HTTP {e.code} from the export") from None
-    except ExportIncomplete as e:
+    except (ExportIncomplete, CutOff) as e:
         raise OSError(f"{feed}: {e}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise OSError(f"{feed}: {type(getattr(e, 'reason', e)).__name__}") from None
@@ -1775,6 +1804,7 @@ def main(argv=None) -> int:
                     RuntimeError,
                     OSError,
                     zipfile.BadZipFile,
+                    EOFError,  # a gzip file that ends early
                     KeyError,
                     StopIteration,
                 ) as e:
@@ -1797,7 +1827,14 @@ def main(argv=None) -> int:
             print(json.dumps(load(a.root, es_from_env(), a.extra_status, a.status_only)))
         else:
             print(json.dumps({"observed": observed(es_from_env(), a.root, a.out)}))
-    except (urllib.error.URLError, ValueError, RuntimeError, OSError, zipfile.BadZipFile) as e:
+    except (
+        urllib.error.URLError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        zipfile.BadZipFile,
+        EOFError,
+    ) as e:
         print(f"upstream-knowledge-sync: {a.cmd} failed: {redact(str(e), key)}", file=sys.stderr)
         return 2
     return 2 if failed else 0
