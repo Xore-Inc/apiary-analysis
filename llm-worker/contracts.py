@@ -526,6 +526,13 @@ def normalized_commands(commands: Sequence[object]) -> list[str]:
     return out
 
 
+ADDRESS_RE = re.compile(r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?!\w|\.[0-9])")
+
+
+def addresses_in(text: str) -> set[str]:
+    return set(ADDRESS_RE.findall(re.sub(r"\[\.\]|\(\.\)|\[dot\]", ".", text)))
+
+
 def transcript_key(
     commands: Sequence[object], auth_success: bool, prompt_version: str, model_digest: str
 ) -> str:
@@ -533,12 +540,31 @@ def transcript_key(
     everything else that shapes the answer -- the prompt contract, the exact
     model weights and whether the login succeeded. Session duration is left
     out on purpose: it only varies with network timing."""
+    return _transcript_hash(
+        {"commands": normalized_commands(commands)}, auth_success, prompt_version, model_digest
+    )
+
+
+def transcript_pattern(
+    commands: Sequence[object], auth_success: bool, prompt_version: str, model_digest: str
+) -> str:
+    """The same key with the IPv4 addresses in the commands left out: the same
+    script with another server in it. Addresses only. In 998 transcripts of nine
+    days this joined 153 into 64, never with two severities of the model; leaving
+    out numbers and long words joined some that it had judged differently."""
+    shape = [ADDRESS_RE.sub("<address>", command) for command in normalized_commands(commands)]
+    return _transcript_hash({"pattern": shape}, auth_success, prompt_version, model_digest)
+
+
+def _transcript_hash(
+    transcript: dict[str, list[str]], auth_success: bool, prompt_version: str, model_digest: str
+) -> str:
     material = json.dumps(
         {
             "prompt": prompt_version,
             "model": model_digest,
             "auth": bool(auth_success),
-            "commands": normalized_commands(commands),
+            **transcript,
         },
         sort_keys=True,
         separators=(",", ":"),

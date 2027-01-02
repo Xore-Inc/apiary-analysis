@@ -121,7 +121,7 @@ POLICIES = (
     "apiary-ioc-certsha1-v1",
     "apiary-reputation-v2",
 )
-KEEP_VERSIONS = 5
+KEEP_VERSIONS = K.KEEP_VERSIONS
 MAX_DOWNLOAD = 160 << 20
 
 # ---------------------------------------------------------------------------
@@ -378,8 +378,9 @@ def iso(ts: float) -> str:
 
 
 class Resp:
-    def __init__(self, status: int, headers: dict, body: bytes):
+    def __init__(self, status: int, headers: dict, body: bytes, length_told: bool = True):
         self.status, self.headers, self.body = status, headers, body
+        self.length_told = length_told
 
     def json(self):
         return json.loads(self.body.decode("utf-8", "replace"))
@@ -412,16 +413,19 @@ def http(
     opener = _KEYED if keyed else K._OPENER
     try:
         with opener.open(req, timeout=timeout) as resp:
-            body = resp.read(limit + 1)
+            body = K.read_whole(resp, limit + 1)
             if len(body) > limit:
                 raise OSError("download larger than the allowed size")
-            return Resp(resp.status, {k.lower(): v for k, v in resp.headers.items()}, body)
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            return Resp(resp.status, headers, body, K.length_told(resp))
     except urllib.error.HTTPError as e:
         try:
             body = e.read(1 << 20)
         except (OSError, HTTPException):
             body = b""
         return Resp(e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, body)
+    except K.CutOff:
+        raise  # its text says what happened and names no URL
     except (urllib.error.URLError, TimeoutError, OSError, HTTPException) as e:
         # HTTPException: a body cut off midway (IncompleteRead) is retried too (#74).
         reason = getattr(e, "reason", e)
@@ -1320,6 +1324,33 @@ def refuse_shrunk(root: str, source: str, cur: str, lost: dict[str, dict]) -> No
         os.unlink(K.confined(root, path))
 
 
+def says_where_it_ends(parser: str, text: str) -> bool:
+    """Whether a list sent without a length shows by itself that it is whole
+    (#144): the closing line of its format, with the count it names."""
+    if parser == "feodo":
+        return True  # one JSON array: a cut one does not parse
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return False
+    if parser == "sslbl":
+        rows = sum(not line.startswith("#") for line in lines)
+        if end := re.fullmatch(r"# END \((\d+)\) entries", lines[-1]):
+            return rows == int(end[1])
+        return rows == 0 and "deprecated" in text  # the retired address list
+    if parser in ("spamhaus", "asndrop"):
+        if lines[-1] == "; EOF":
+            return True
+        try:
+            end = json.loads(lines[-1])
+        except ValueError:
+            return False
+        rows = sum(line.startswith("{") for line in lines[:-1])
+        return (
+            isinstance(end, dict) and end.get("type") == "metadata" and end.get("records") == rows
+        )
+    return False  # a plain list of lines has no end of its own
+
+
 def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
     d = FEEDS[source]
     raws: list[tuple[str, Resp]] = []
@@ -1333,9 +1364,13 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
         headers = abusech_headers(abusech_key_path) if d.get("auth") == "abusech" else {}
         for url in d["urls"]:
             r = http_feed(url, headers=headers)
+            name = os.path.basename(urllib.parse.urlsplit(url).path)
             if r.status != 200:
+                raise ValueError(f"{name}: HTTP {r.status}")
+            text = r.body.decode("utf-8", "replace")
+            if not r.length_told and not says_where_it_ends(d["parser"], text):
                 raise ValueError(
-                    f"{os.path.basename(urllib.parse.urlsplit(url).path)}: HTTP {r.status}"
+                    f"{name}: sent without a length, and nothing in it shows that it is whole"
                 )
             raws.append((url, r))
             published = published or r.headers.get("last-modified", "")
@@ -1397,62 +1432,46 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             refuse_shrunk(root, source, cur, lost)
         if unchanged:
             return cur + " (unchanged)"
-    version, sdir, vdir = K.new_version(root, source)
-    for (_u, r), f in zip(
-        raws, [x for x in files if "bytes" in x and x.get("name") != "events"], strict=False
-    ):
-        if len(r.body) <= 8 << 20:
-            K.write_file(root, os.path.join(vdir, "raw-" + K.safe_name(f["name"])), r.body)
-    entry = K.write_file(
-        root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
-    )
-    kinds: dict[str, int] = {}
-    for r in rows:
-        kinds[r["type"]] = kinds.get(r["type"], 0) + 1
-    K.write_manifest(
-        root,
-        vdir,
-        {
-            "source": source,
-            "kind": "ioc",
-            "upstream": d["upstream"],
-            "version": version,
-            "upstream_release": version,
-            "upstream_published_at": published,
-            "retrieved_at": now_s(),
-            "urls": urls,
-            "files": [*files, {**entry, "verified": "parsed"}],
-            "content_sha256": content_hash,
-            "licence": d["licence"],
-            "verdict": d["verdict"],
-            "counts": {
-                "iocs": len(rows),
-                "dropped_private_or_own": len(dropped),
-                **left_out,
-                **{f"type_{k}": v for k, v in sorted(kinds.items())},
+    with K.publishing(root, source):
+        version, sdir, vdir = K.new_version(root, source)
+        for (_u, r), f in zip(
+            raws, [x for x in files if "bytes" in x and x.get("name") != "events"], strict=False
+        ):
+            if len(r.body) <= 8 << 20:
+                K.write_file(root, os.path.join(vdir, "raw-" + K.safe_name(f["name"])), r.body)
+        entry = K.write_file(
+            root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
+        )
+        kinds: dict[str, int] = {}
+        for r in rows:
+            kinds[r["type"]] = kinds.get(r["type"], 0) + 1
+        K.write_manifest(
+            root,
+            vdir,
+            {
+                "source": source,
+                "kind": "ioc",
+                "upstream": d["upstream"],
+                "version": version,
+                "upstream_release": version,
+                "upstream_published_at": published,
+                "retrieved_at": now_s(),
+                "urls": urls,
+                "files": [*files, {**entry, "verified": "parsed"}],
+                "content_sha256": content_hash,
+                "licence": d["licence"],
+                "verdict": d["verdict"],
+                "counts": {
+                    "iocs": len(rows),
+                    "dropped_private_or_own": len(dropped),
+                    **left_out,
+                    **{f"type_{k}": v for k, v in sorted(kinds.items())},
+                },
             },
-        },
-    )
-    K.switch_current(sdir, version)
-    prune(root, source)
+        )
+        K.switch_current(sdir, version)
+        K.prune(root, source)
     return version
-
-
-def prune(root: str, source: str) -> None:
-    sdir = os.path.join(root, "upstream", source)
-    cur = K.current_version(root, source)
-    versions = sorted(
-        v
-        for v in os.listdir(K.confined(root, sdir))
-        if re.match(r"^\d{4}-\d\d-\d\dT\d{4}Z(\.\d{3,})?$", v)
-    )
-    for v in versions[:-KEEP_VERSIONS]:
-        if v == cur:
-            continue
-        vdir = K.confined(root, os.path.join(sdir, v))
-        for name in os.listdir(vdir):
-            os.unlink(os.path.join(vdir, name))
-        os.rmdir(vdir)
 
 
 def write_status(
@@ -2356,7 +2375,7 @@ def read_candidates(path: str) -> list[dict]:
         and c.get("value")
         and all(
             isinstance(c.get(k, 0), int | float) and math.isfinite(c.get(k, 0))
-            for k in ("priority", "last_seen", "first_seen")
+            for k in ("priority", "last_seen", "first_seen", "worth")
         )
     ]
 
@@ -2421,10 +2440,18 @@ WARNED = 1e12
 WARNED_SHARE = 3
 
 
+# What an indicator is worth looking up for, highest first: it left a file or is
+# one, it signed in, it came back another day. The parts add up, and any of them
+# comes before how often it was seen. Together they stay below WARNED.
+LEFT_FILES, SIGNED_IN, CAME_BACK = 4, 2, 1
+WORTH = 1e9
+
+
 def priority_for(spec: dict, candidate: dict, ts: float) -> float:
     if spec.get("newest_first"):
         return float(candidate.get("first_seen") or ts)
-    return float(candidate.get("priority", 1))
+    worth = min(max(int(candidate.get("worth", 0)), 0), LEFT_FILES + SIGNED_IN + CAME_BACK)
+    return worth * WORTH + min(float(candidate.get("priority", 1)), WORTH - 1)
 
 
 def enqueue(
@@ -2643,7 +2670,9 @@ WARNED_FIRST = (
     "AND priority>=1e12 ORDER BY priority DESC LIMIT 1"
 )
 BUSIEST_FIRST = _PICK + "priority DESC, queued_at ASC LIMIT 1"
-OLDEST_FIRST = _PICK + "queued_at ASC, priority DESC LIMIT 1"
+# Of those queued at the same time the ones worth least come first: what did
+# something has the rest of the budget, and nobody else would get a turn.
+OLDEST_FIRST = _PICK + "queued_at ASC, priority >= 1e9 ASC, priority DESC LIMIT 1"
 # priority is the first sighting here; what another source already found is last.
 NEWEST_UNKNOWN_FIRST = (
     "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
@@ -3074,6 +3103,7 @@ def last_seen(bucket: dict) -> dict:
 
 DOWNLOAD_SCHEMES = ("http", "https", "ftp", "tftp")
 DOWNLOAD_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_download.failed")
+FILE_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_upload")
 # Addresses from the sandbox result files, and their weight as candidates: what a
 # sample carries weighs like a captured payload; what a run tried to reach waits
 # at the back (much of that is the guest system's own traffic).
@@ -3211,6 +3241,56 @@ def cmd_sandbox_addresses(a) -> int:
     return 0
 
 
+def addresses_by_worth(es, size: int) -> dict[str, tuple[int, dict]]:
+    """The addresses of the last seven days that signed in, left a file or came
+    back a day or more later: what each is worth, and its bucket."""
+    source = {"terms": {"field": "source.ip", "size": size}, "aggs": LAST_SEEN}
+    found = es.req(
+        "POST",
+        "/honeypot-v2-*/_search",
+        {
+            "size": 0,
+            "query": {
+                "bool": {
+                    "filter": [{"range": {"@timestamp": {"gte": "now-7d"}}}],
+                    "must_not": [{"term": {"honeypot.internal_probe": True}}],
+                }
+            },
+            "aggs": {
+                "left_files": {
+                    "filter": {"terms": {"honeypot.eventid": list(FILE_EVENTS)}},
+                    "aggs": {"ip": source},
+                },
+                "signed_in": {
+                    "filter": {"term": {"honeypot.eventid": "cowrie.login.success"}},
+                    "aggs": {"ip": source},
+                },
+                "seen": {
+                    "terms": source["terms"],
+                    "aggs": {"first": {"min": {"field": "@timestamp"}}, **LAST_SEEN},
+                },
+            },
+        },
+    ).get("aggregations", {})
+    came_back = [
+        b
+        for b in found.get("seen", {}).get("buckets", [])
+        if ((b.get("last") or {}).get("value") or 0) - ((b.get("first") or {}).get("value") or 0)
+        >= 86400 * 1000
+    ]
+    worth: dict[str, tuple[int, dict]] = {}
+    for value, buckets in (
+        (CAME_BACK, came_back),
+        (SIGNED_IN, found.get("signed_in", {}).get("ip", {}).get("buckets", [])),
+        (LEFT_FILES, found.get("left_files", {}).get("ip", {}).get("buckets", [])),
+    ):
+        for b in buckets:
+            ip = str(b["key"])
+            have, first = worth.get(ip, (0, b))
+            worth[ip] = (have | value, first)
+    return worth
+
+
 def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], dict]:
     """One page of every address seen in a closed time slice, so an address too
     quiet for the busiest list is still queued once. Returns the page's buckets
@@ -3337,7 +3417,12 @@ def cmd_candidates(a) -> int:
         if a.rare
         else ([], {})
     )
+    worth = addresses_by_worth(es, a.seen)
     cands = []
+    # One that is in neither list below still gets its place by its worth.
+    for ip, (_, b) in worth.items():
+        if lookupable_ip(ip, own):
+            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"], **last_seen(b)})
     # The quiet ones first: where an address is in both lists, the busiest list
     # sets its priority.
     for b in rare:
@@ -3357,7 +3442,8 @@ def cmd_candidates(a) -> int:
                 {
                     "type": "sha256",
                     "value": v,
-                    "priority": b["doc_count"] * 50,  # a captured payload outranks a scanner
+                    "priority": b["doc_count"] * 50,
+                    "worth": LEFT_FILES,  # a captured payload outranks a scanner
                     **({"first_seen": first / 1000} if first else {}),
                     **last_seen(b),
                 }
@@ -3410,6 +3496,13 @@ def cmd_candidates(a) -> int:
     for ip, p in servers.items():
         last = {"last_seen": seen[ip]} if seen.get(ip) else {}
         cands.append({"type": "ip", "value": ip, "priority": max(p, best.get(ip, 0)), **last})
+    for c in cands:
+        if c["type"] == "ip":
+            value = worth.get(c["value"], (0, {}))[0]
+            if c["value"] in servers:
+                value |= LEFT_FILES
+            if value:
+                c["worth"] = value
     out = {"generated_at": now_s(), "candidates": cands}
     if cursor:
         out["rare_cursor"] = cursor
@@ -3614,6 +3707,7 @@ def main(argv=None) -> int:
     c.add_argument("--hashes", type=int, default=500)
     c.add_argument("--domains", type=int, default=150)
     c.add_argument("--urls", type=int, default=2000, help="captured download URLs read for servers")
+    c.add_argument("--seen", type=int, default=20000, help="addresses read for what they did")
     c.add_argument("--rare", type=int, default=200, help="quiet addresses per run; 0: none")
     sa = sub.add_parser("sandbox-addresses")
     sa.add_argument("--out", required=True)

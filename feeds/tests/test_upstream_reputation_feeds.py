@@ -1056,6 +1056,8 @@ class Composite:
 
     def req(self, method, path, body):
         self.bodies.append(body)
+        if "v" not in body["aggs"]:  # what the addresses did
+            return {"aggregations": {}}
         agg = body["aggs"]["v"]["composite"]
         rest = [i for i in self.ips if i > agg.get("after", {}).get("ip", "")]
         page = rest[: agg["size"]]
@@ -1113,6 +1115,8 @@ def test_the_sweep_moves_on_only_after_its_addresses_are_queued():
 def test_candidates_holds_the_quiet_page_before_the_busiest_list():
     class Es(Composite):
         def req(self, method, path, body):
+            if "v" not in body["aggs"]:  # what the addresses did
+                return {"aggregations": {}}
             aggs = body["aggs"]["v"]
             if "composite" in aggs:
                 return super().req(method, path, body)
@@ -1268,6 +1272,8 @@ def test_the_server_a_download_address_names_is_looked_up():
 
     class Es(Composite):
         def req(self, method, path, body):
+            if "v" not in body["aggs"]:  # what the addresses did
+                return {"aggregations": {}}
             aggs = body["aggs"]["v"]
             if "composite" in aggs:
                 return super().req(method, path, body)
@@ -1306,8 +1312,8 @@ def test_the_server_a_download_address_names_is_looked_up():
         else:
             os.environ["APIARY_OWN_IPS"] = old[1]
     assert data["candidates"] == [
-        {"type": "ip", "value": "8.8.4.9", "priority": 50},
-        {"type": "ip", "value": "2001:4860:4860::8888", "priority": 50},
+        {"type": "ip", "value": "8.8.4.9", "priority": 50, "worth": 4},
+        {"type": "ip", "value": "2001:4860:4860::8888", "priority": 50, "worth": 4},
     ]
     # Downloads only: other decoys write the address they were asked for into
     # the same field.
@@ -1365,6 +1371,8 @@ def test_only_addresses_leave_the_sandbox_results_and_a_scan_leaves_no_targets()
 def test_candidates_takes_the_sandbox_addresses_from_that_file(monkeypatch):
     class Es(Composite):
         def req(self, method, path, body):
+            if "v" not in body["aggs"]:  # what the addresses did
+                return {"aggregations": {}}
             aggs = body["aggs"]["v"]
             if "composite" in aggs:
                 return super().req(method, path, body)
@@ -1536,6 +1544,8 @@ def test_one_source_gets_only_so_many_servers_in_and_weight_is_by_sources(monkey
 
     class Es(Composite):
         def req(self, method, path, body):
+            if "v" not in body["aggs"]:  # what the addresses did
+                return {"aggregations": {}}
             aggs = body["aggs"]["v"]
             if "composite" in aggs:
                 return super().req(method, path, body)
@@ -1705,6 +1715,8 @@ def test_warnings_waiting_alone_are_still_served_within_their_third():
 def test_candidates_says_when_each_value_was_seen_last(monkeypatch):
     class Es(Composite):
         def req(self, method, path, body):
+            if "v" not in body["aggs"]:  # what the addresses did
+                return {"aggregations": {}}
             aggs = body["aggs"]["v"]
             if "composite" in aggs:
                 return super().req(method, path, body)
@@ -2111,3 +2123,129 @@ def test_a_pass_for_one_provider_writes_no_other_providers_status():
         run_pass(d, kd, cands, fake, clock)
         renewed = {p.name: p.read_bytes() for p in sdir.glob("*.json")}
         assert all(renewed[f"{name}.json"] != after[f"{name}.json"] for name in urf.PROVIDERS)
+
+
+DAY_MS = 86400 * 1000
+
+
+def _did(**kinds):
+    """The answer to what addresses did: kind -> {address: (events, days apart)}."""
+
+    def buckets(kind):
+        return [
+            {
+                "key": ip,
+                "doc_count": n,
+                "first": {"value": 1_800_000_000_000 - days * DAY_MS},
+                "last": {"value": 1_800_000_000_000},
+            }
+            for ip, (n, days) in kinds.get(kind, {}).items()
+        ]
+
+    return {
+        "aggregations": {
+            "seen": {"buckets": buckets("seen")},
+            "signed_in": {"ip": {"buckets": buckets("signed_in")}},
+            "left_files": {"ip": {"buckets": buckets("left_files")}},
+        }
+    }
+
+
+def test_what_an_address_did_comes_before_how_often_it_was_seen(monkeypatch, tmp_path):
+    """Look-ups went to the busiest first, so an address that signed in once
+    waited behind thousands of scanners until its request was dropped."""
+    did = _did(
+        seen={
+            "8.8.1.1": (90000, 0.9),
+            "8.8.1.2": (70, 1),
+            "8.8.1.3": (3, 0),
+            "8.8.1.4": (4, 2),
+            "8.8.1.9": (50, 3),
+        },
+        signed_in={"8.8.1.3": (1, 0), "8.8.1.9": (1, 0)},
+        left_files={"8.8.1.4": (1, 0)},
+    )
+    busy = [("8.8.1.1", 90000), ("8.8.1.2", 70), ("8.8.1.5", 20)]
+
+    class Es(Composite):
+        def req(self, method, path, body):
+            aggs = body["aggs"]
+            if "v" not in aggs:
+                asked.append((path, body))
+                return did
+            if "composite" in aggs["v"]:
+                return super().req(method, path, body)
+            found = busy if aggs["v"]["terms"]["field"] == "source.ip" else []
+            return {
+                "aggregations": {"v": {"buckets": [{"key": k, "doc_count": n} for k, n in found]}}
+            }
+
+    asked: list = []
+    monkeypatch.setattr(urf.K, "es_from_env", lambda: Es(["8.8.1.3", "8.8.1.5", "8.8.1.6"]))
+    monkeypatch.setenv("APIARY_OWN_IPS", "8.8.1.9")
+    out = tmp_path / "candidates.json"
+    assert urf.main(["candidates", "--root", str(tmp_path), "--out", str(out)]) == 0
+
+    fake, clock = _found_nothing(), Clock()
+    monkeypatch.setattr(urf, "http", fake)
+    kd = keydir(tmp_path, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+    urf.lookup_pass(
+        str(tmp_path), str(out), 9000, {"abuseipdb"}, kd, clock.sleep, clock, urf.wait_shares("0")
+    )
+    got = _asked(fake)
+    assert got[:4] == ["8.8.1.4", "8.8.1.3", "8.8.1.2", "8.8.1.1"]
+    # Nobody is left out for being worth little, and never one of ours.
+    assert sorted(got) == ["8.8.1.1", "8.8.1.2", "8.8.1.3", "8.8.1.4", "8.8.1.5", "8.8.1.6"]
+    assert {"term": {"honeypot.internal_probe": True}} in asked[0][1]["query"]["bool"]["must_not"]
+
+
+def test_worth_orders_the_same_requests_and_changes_no_answer(monkeypatch, tmp_path):
+    """Same records, once without their worth as before and once with it: the
+    same requests are queued, the same number is sent and every address that
+    was asked about in both has the same answer."""
+    with_worth = _ips(1, 200, 1)
+    for i, c in enumerate(with_worth):
+        c["worth"] = (0, 0, 0, 1, 2, 4)[i % 6]
+    plain = [{k: v for k, v in c.items() if k != "worth"} for c in with_worth]
+    results = []
+    for name, cands in (("plain", plain), ("worth", with_worth)):
+        root = tmp_path / name
+        root.mkdir()
+        db = urf.open_db(str(root))
+        urf.enqueue(db, cands, 1_800_000_000, set(), set(), None)
+        queued = set(db.execute("SELECT source, indicator, itype, queued_at FROM queue"))
+        order = []
+        while row := urf.next_queued(db, "abuseipdb", urf.BUSIEST_FIRST, 1_800_000_000)[0]:
+            order.append(row[0])
+            db.execute("DELETE FROM queue WHERE source='abuseipdb' AND indicator=?", (row[0],))
+        results.append((queued, order))
+        db.close()
+    (queued, order), (queued_worth, order_worth) = results
+    assert queued == queued_worth
+    assert sorted(order) == sorted(order_worth) and order != order_worth
+    value = {c["value"]: c["worth"] for c in with_worth}
+    assert [value[ip] for ip in order_worth] == sorted(value.values(), reverse=True)
+
+
+def test_an_address_worth_little_still_gets_its_turn(tmp_path):
+    """Thirty addresses that did something and ten busy ones that didn't are
+    queued at once, with a budget for twenty look-ups: a fifth goes to the ten."""
+    clock = Clock()
+    cands = [{**c, "worth": 2} for c in _ips(1, 30, 1)] + _ips(2, 10, 500)
+    path = tmp_path / "candidates.json"
+    path.write_text(json.dumps({"candidates": cands}))
+    fake = _found_nothing()
+    kd = keydir(tmp_path, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(urf, "http", fake)
+        patch.setitem(urf.PROVIDERS["abuseipdb"], "limit", 20)
+        urf.lookup_pass(str(tmp_path), str(path), 9000, {"abuseipdb"}, kd, clock.sleep, clock, None)
+    got = _asked(fake)
+    assert len(got) == 20, "the budget is what it was"
+    assert sum(ip.startswith("8.8.2.") for ip in got) == 4
+
+
+def test_worth_never_reaches_the_place_of_an_outdated_warning():
+    for worth in (7, 99, 2.5, -3):
+        got = urf.priority_for({}, {"priority": 10**15, "worth": worth}, 0)
+        assert 0 <= got < urf.WARNED, worth

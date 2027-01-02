@@ -84,6 +84,9 @@ services:
     read_only: true
     cap_drop: [ALL]
     networks: [es, ollama]
+    # #62: no limit for the worker's silence is written here. worker.py derives
+    # it from the timeout of the call in hand, and --healthcheck reads it. These
+    # numbers say how often Docker asks and after how many failures it replaces.
     healthcheck:
       test: ["CMD", "python", "worker.py", "--healthcheck"]
       interval: 30s
