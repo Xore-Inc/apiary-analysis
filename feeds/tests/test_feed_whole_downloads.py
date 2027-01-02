@@ -161,7 +161,8 @@ def stays(root: Path, source: str, run) -> dict:
 
 
 @pytest.fixture(autouse=True)
-def small_lists(monkeypatch):
+def small_lists(monkeypatch, tmp_path):
+    monkeypatch.setattr(urf, "KEY_DIR", str(tmp_path))  # no list of own addresses from the host
     for source, spec in urf.FEEDS.items():
         monkeypatch.setitem(urf.FEEDS, source, {**spec, "min_rows": 1})
 
