@@ -367,6 +367,21 @@ class SessionRepeatsTests(unittest.TestCase):
         self.assertEqual(len(self.model.asked), 2)
         self.assertEqual(self.analyses()["b"]["reused_from"], "")
 
+    def test_an_address_in_a_summary_is_seen_however_it_is_written(self):
+        """At the end of a sentence, and with its dots in brackets."""
+        other = [line.replace("198.51.100.7", "203.0.113.9") for line in SCRIPT]
+        for address in ("198.51.100.7", "198[.]51[.]100[.]7", "198.51.100[.]7"):
+            with self.subTest(address):
+                self.setUp()
+                self.model.summary = f"A script was run that had been loaded from {address}."
+                self.waiting("a")
+                self.waiting("b", other)
+                self.assertEqual(self.one().analyze_ready_sessions(), 2)
+                self.assertEqual(len(self.model.asked), 2)
+                self.assertEqual(self.analyses()["b"]["reused_from"], "")
+                self.assertEqual(worker.addresses_in(self.model.summary), {"198.51.100.7"})
+        self.assertEqual(worker.addresses_in("version 1.2.3.4.5"), set())
+
     def test_a_model_that_is_not_there_uses_up_no_attempt(self):
         self.waiting("a")
         self.model.model_digest = MagicMock(side_effect=worker.ModelRequestError("down"))

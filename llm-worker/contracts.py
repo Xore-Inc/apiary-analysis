@@ -526,11 +526,11 @@ def normalized_commands(commands: Sequence[object]) -> list[str]:
     return out
 
 
-ADDRESS_RE = re.compile(r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])")
+ADDRESS_RE = re.compile(r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?!\w|\.[0-9])")
 
 
 def addresses_in(text: str) -> set[str]:
-    return set(ADDRESS_RE.findall(text))
+    return set(ADDRESS_RE.findall(re.sub(r"\[\.\]|\(\.\)|\[dot\]", ".", text)))
 
 
 def transcript_key(
