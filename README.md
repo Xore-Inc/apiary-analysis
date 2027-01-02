@@ -8,7 +8,7 @@ with its history; `APIARY-123` in a commit message means issue or pull request
 | Folder | What it is | Stack |
 |---|---|---|
 | `ghidra/` | Ghidra service, static tools (capa, FLOSS, LIEF, unpacking), Rev-Deck, the host worker, model approval and benchmarks | `ghidra` |
-| `payload-analysis/` | YARA scanner with its rules, payload deduplication | `payload-analysis` |
+| `payload-analysis/` | YARA scanner with its rules, payload deduplication, page pictures of captured PDF files | `payload-analysis` |
 | `llm-worker/` | session analysis with a local model | `llm-worker` |
 | `ml-worker/` | anomaly detection | `ml-worker` |
 | `auth-events-worker/` | sign-in events from Keycloak | `auth-events-worker` |

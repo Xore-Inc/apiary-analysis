@@ -16,6 +16,7 @@ updates:
       - /ghidra/statictools
       - /ghidra/revdeck-proxyfix
       - /payload-analysis/yara
+      - /payload-analysis/document-pages
       - /auth-events-worker
       - /llm-worker
       - /ml-worker

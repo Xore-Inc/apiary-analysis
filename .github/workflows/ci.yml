@@ -62,6 +62,8 @@ jobs:
           uv pip install pytest pyyaml jsonschema==4.26.0 ty==1.5.0 \
             "$(grep -om1 'lief==[0-9.]*' ghidra/statictools/Dockerfile)" \
             -r llm-worker/requirements.txt -r auth-events-worker/requirements.txt -r vault-worker/requirements.txt
+      - name: The renderer the page pictures are tested with
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends poppler-utils
       - name: Every test except ml-worker's
         run: tests/run.sh
       - name: Sigma rules convert, in the image that has pySigma
