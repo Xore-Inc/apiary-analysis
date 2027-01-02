@@ -249,6 +249,19 @@ class TestCheckpointReadsSurviveElasticsearchFailures:
         )
         assert checkpoint["seen_ids"] == []
 
+    @pytest.mark.parametrize(
+        "body",
+        [{"error": {"type": "index_not_found_exception"}, "status": 404}, None, "no such route"],
+    )
+    def test_any_other_404_is_a_failed_read(self, body):
+        es = MagicMock()
+        not_found_meta = ApiResponseMeta(
+            status=404, http_version="1.1", headers={}, duration=0.0, node=None
+        )
+        es.get.side_effect = NotFoundError("404", not_found_meta, body)
+
+        assert worker.load_checkpoint(es, "honeypot-v2-*") == (None, False)
+
     def test_regressed_stored_checkpoint_is_loud_but_honored(self):
         # Stored state readable but older than what this process already
         # acted on: keep honoring ES as source of truth (the stored doc may

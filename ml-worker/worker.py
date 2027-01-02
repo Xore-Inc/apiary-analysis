@@ -302,14 +302,14 @@ def load_checkpoint(es: Elasticsearch, index_pattern: str) -> "tuple[dict | None
     that exact boundary, and requerying inclusively (see fetch_new_events),
     fixes it without needing a full PIT/search_after implementation.
 
-    #2236: only elasticsearch's NotFoundError -- the state doc genuinely
-    not existing yet -- yields the 1-hour bootstrap default. Before this
+    #2236: only elasticsearch saying the state doc does not exist (a
+    NotFoundError with found=false) yields the 1-hour bootstrap default. Before this
     fix ANY es.get failure (timeout, 5xx, connection refused mid-run) fell
     into what its comment labelled the first-run default, so one flaky
     read on an hours-old deployment silently rewound scoring to one hour
     ago with no evidence left behind. Now:
 
-    - NotFoundError       -> bootstrap default, ok=True.
+    - document missing    -> bootstrap default, ok=True.
     - anything else with  -> last in-memory copy, ok=True: ES flapping
       a cached copy          degrades to score-from-last-known-position,
                            which replays at most the reads ES can't serve
@@ -335,22 +335,30 @@ def load_checkpoint(es: Elasticsearch, index_pattern: str) -> "tuple[dict | None
             "last_timestamp": source["last_timestamp"],
             "seen_ids": source.get("seen_ids", []),
         }
-    except NotFoundError:
-        checkpoint = _bootstrap_checkpoint()
     except Exception as exc:
+        # Only an answer that says the document does not exist: a 404 also
+        # comes for a missing index, or from something in between.
+        missing = (
+            isinstance(exc, NotFoundError)
+            and isinstance(exc.body, dict)
+            and exc.body.get("found") is False
+        )
         cached = _LAST_GOOD_CHECKPOINT.get(index_pattern)
-        if cached is not None:
+        if missing:
+            checkpoint = _bootstrap_checkpoint()
+        elif cached is not None:
             logger.warning(
                 f"{index_pattern}: checkpoint read failed ({exc}); continuing from "
                 f"in-memory copy at {cached['last_timestamp']} until the next clean read"
             )
             return dict(cached), True
-        logger.warning(
-            f"{index_pattern}: checkpoint read failed ({exc}) and no in-memory copy "
-            f"exists; failing this poll cycle like a fetch failure (#188) instead of "
-            f"silently restarting from one hour ago"
-        )
-        return None, False
+        else:
+            logger.warning(
+                f"{index_pattern}: checkpoint read failed ({exc}) and no in-memory copy "
+                f"exists; failing this poll cycle like a fetch failure (#188) instead of "
+                f"silently restarting from one hour ago"
+            )
+            return None, False
 
     previous = _LAST_GOOD_CHECKPOINT.get(index_pattern)
     if previous is not None and checkpoint["last_timestamp"] < previous["last_timestamp"]:
