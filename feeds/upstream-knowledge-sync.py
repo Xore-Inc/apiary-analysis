@@ -267,7 +267,8 @@ def http_get(
     )
     with _OPENER.open(req, timeout=timeout) as resp:
         if needs_length and not length_told(resp):
-            raise CutOff("sent without a length")
+            # no transport error: asking again would get the same answer
+            raise ValueError("the export was sent without a length")
         return read_whole(resp)
 
 
@@ -808,17 +809,21 @@ def prune(
             say("kept, its folder is a link or no folder")
         return gone
     sizes: dict[str, int] = {}
-    for name in sorted(os.listdir(sdir)):
-        if name in NOT_VERSIONS:
-            continue
-        version = name.removeprefix(REMOVING)
-        size = None
-        if VERSION_NAME.fullmatch(version):
-            size = version_bytes(os.path.join(sdir, name))
-        if size is None:
-            say(f"kept {name!r}, not a version of this list")
-        else:
-            sizes[name] = size
+    try:
+        for name in sorted(os.listdir(sdir)):
+            if name in NOT_VERSIONS:
+                continue
+            version = name.removeprefix(REMOVING)
+            size = None
+            if VERSION_NAME.fullmatch(version):
+                size = version_bytes(os.path.join(sdir, name))
+            if size is None:
+                say(f"kept {name!r}, not a version of this list")
+            else:
+                sizes[name] = size
+    except OSError as e:  # the list is published; tidying up must not fail the run
+        say(f"nothing removed, its folder could not be read: {e.strerror}")
+        return gone
     # A folder without its manifest is a publish that did not finish.
     complete = [
         name

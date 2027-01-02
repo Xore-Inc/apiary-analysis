@@ -167,6 +167,17 @@ def test_a_removal_stopped_in_the_middle_leaves_no_half_version(publish, tmp_pat
     assert len(there(tmp_path)) == 5 and not [n for n in there(tmp_path) if n.startswith(".")]
 
 
+def test_a_folder_that_cannot_be_read_does_not_fail_the_fetch(publish, monkeypatch, capsys):
+    publish(5)
+
+    def refuse(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(uks, "version_bytes", refuse)
+    (version,) = publish(1)
+    assert "nothing removed" in capsys.readouterr().err and version
+
+
 def test_an_unfinished_version_does_not_count_and_goes(publish, tmp_path):
     versions = publish(5)
     unfinished = folder(tmp_path) / "2030-01-01T0000Z"

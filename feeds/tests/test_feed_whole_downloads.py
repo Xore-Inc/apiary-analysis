@@ -40,6 +40,7 @@ class StandIn:
 
     def __init__(self):
         self.answers: dict[str, tuple[bytes, str, int | None]] = {}
+        self.asked: list[str] = []
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
         threading.Thread(target=self._serve, daemon=True).start()
@@ -55,6 +56,7 @@ class StandIn:
                 while b"\r\n\r\n" not in raw and (chunk := conn.recv(4096)):
                     raw += chunk
                 path = raw.split(b" ")[1].decode()
+                self.asked.append(path)
                 body, told, send = self.answers[path.rsplit("/", 1)[1]]
                 head = "HTTP/1.1 200 x\r\nConnection: close\r\n"
                 wire = body if send is None else body[:send]
@@ -89,6 +91,7 @@ def serve(monkeypatch):
     def put(url: str, body: bytes, told: str = "announced", send: int | None = None):
         server.answers[url.rsplit("/", 1)[1]] = (body, told, send)
 
+    put.asked = server.asked
     yield put
     server.sock.close()
 
@@ -211,7 +214,10 @@ def test_a_cut_off_abusech_export_is_refused(serve, tmp_path, how):
     assert knowledge(tmp_path, "threatfox") == 0
     longer = threatfox(40)
     serve(url, longer, how, send=longer.rindex(b"\n", 0, len(longer) * 2 // 3) + 1)
+    serve.asked.clear()
     stays(tmp_path, "threatfox", lambda: knowledge(tmp_path, "threatfox"))
+    # a cut answer is asked for again; one without a length would stay without one
+    assert len(serve.asked) == (1 if how == "unframed" else uks.FEED_ATTEMPTS)
 
 
 def epss(day: str, rows: int) -> bytes:
