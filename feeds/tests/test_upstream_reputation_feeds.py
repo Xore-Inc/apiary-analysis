@@ -1773,6 +1773,34 @@ def _drop_lists(monkeypatch, *counts):
     monkeypatch.setattr(urf, "http_feed", lambda url, **k: urf.Resp(200, {}, bodies[url]))
 
 
+def test_a_second_list_of_the_same_minute_withdraws_what_the_first_alone_held(monkeypatch):
+    """analysis#135, as far as the load: with one version name for both, the
+    rows of the first list stayed behind as active."""
+    monkeypatch.setattr(urf.time, "time", lambda: urf.parse_ts("2026-12-01T00:00:00Z"))
+    with tempfile.TemporaryDirectory() as d:
+        loads = []
+        # one entry of the first file is replaced
+        for first_file in (range(180), range(1, 181)):
+            _drop_lists(monkeypatch, first_file, 60, 40)
+            version = urf.fetch_feed(d, "spamhaus-drop", frozenset(), "")
+            es = LoadEs()
+            urf.load(d, es, "feeds")
+            held = {
+                doc["network"]
+                for doc in es.docs
+                if doc.get("source") == "spamhaus-drop" and "network" in doc
+            }
+            loads.append((version, es, held))
+        (first, _, before), (second, es, after) = loads
+        assert first != second
+        assert (len(before - after), len(after - before)) == (1, 1)
+        assert {doc["ioc_version"] for doc in es.docs if "ioc_version" in doc} == {second}
+        # everything of another version is copied as ended, then removed
+        gone = next(body for path, body in es.calls if path == "/_reindex")["source"]["query"]
+        assert gone["bool"]["must_not"] == [{"term": {"ioc_version": second}}]
+        assert urf.fetch_feed(d, "spamhaus-drop", frozenset(), "") == second + " (unchanged)"
+
+
 @pytest.mark.parametrize(
     "short",
     [(110, 60, 40), (80, 60, 40), (180, 60, 0)],
@@ -1959,6 +1987,27 @@ def test_a_503_with_a_retry_after_is_not_asked_again_earlier():
     for header in ("3000", _http_date(Clock().t + 3012)):
         sent, _, kept, _, calls = _refused_once(header, status=503)
         assert (kept - sent, calls) == (3012, 1), header
+
+
+def test_one_providers_retry_after_holds_no_other_provider_back():
+    clock = Clock()
+
+    def script(url, n):
+        if "crowdsec" in url:
+            return 429, {"message": "slow"}, {"retry-after": "3000"}
+        return 404, {}, {}
+
+    fake = Fake(script)
+    with tempfile.TemporaryDirectory() as d:
+        kd = keydir(d, **{"crowdsec-api-key": "CROWD-KEY-0001"})
+        both = {"crowdsec", "internetdb"}
+        for ip in ("8.8.4.4", "8.8.8.8"):
+            cands = [{"type": "ip", "value": ip, "priority": 1}]
+            run_pass(d, kd, cands, fake, clock, only=both, max_seconds=30)
+            clock.t += 600
+        asked = [url for url, _, _ in fake.calls]
+        assert sum("crowdsec" in url for url in asked) == 1
+        assert sum("internetdb" in url for url in asked) == 2
 
 
 # -- analysis#128: when look-ups go on -------------------------------------------
