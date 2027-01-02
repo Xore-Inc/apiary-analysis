@@ -2227,6 +2227,24 @@ def test_worth_orders_the_same_requests_and_changes_no_answer(monkeypatch, tmp_p
     assert [value[ip] for ip in order_worth] == sorted(value.values(), reverse=True)
 
 
+def test_an_address_worth_little_still_gets_its_turn(tmp_path):
+    """Thirty addresses that did something and ten busy ones that didn't are
+    queued at once, with a budget for twenty look-ups: a fifth goes to the ten."""
+    clock = Clock()
+    cands = [{**c, "worth": 2} for c in _ips(1, 30, 1)] + _ips(2, 10, 500)
+    path = tmp_path / "candidates.json"
+    path.write_text(json.dumps({"candidates": cands}))
+    fake = _found_nothing()
+    kd = keydir(tmp_path, **{"abuseipdb-api-key": "ABUSE-KEY-0001"})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(urf, "http", fake)
+        patch.setitem(urf.PROVIDERS["abuseipdb"], "limit", 20)
+        urf.lookup_pass(str(tmp_path), str(path), 9000, {"abuseipdb"}, kd, clock.sleep, clock, None)
+    got = _asked(fake)
+    assert len(got) == 20, "the budget is what it was"
+    assert sum(ip.startswith("8.8.2.") for ip in got) == 4
+
+
 def test_worth_never_reaches_the_place_of_an_outdated_warning():
     for worth in (7, 99, 2.5, -3):
         got = urf.priority_for({}, {"priority": 10**15, "worth": worth}, 0)

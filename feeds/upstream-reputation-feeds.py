@@ -2651,7 +2651,9 @@ WARNED_FIRST = (
     "AND priority>=1e12 ORDER BY priority DESC LIMIT 1"
 )
 BUSIEST_FIRST = _PICK + "priority DESC, queued_at ASC LIMIT 1"
-OLDEST_FIRST = _PICK + "queued_at ASC, priority DESC LIMIT 1"
+# Of those queued at the same time the ones worth least come first: what did
+# something has the rest of the budget, and nobody else would get a turn.
+OLDEST_FIRST = _PICK + "queued_at ASC, priority >= 1e9 ASC, priority DESC LIMIT 1"
 # priority is the first sighting here; what another source already found is last.
 NEWEST_UNKNOWN_FIRST = (
     "SELECT indicator, itype, priority FROM queue WHERE source=? AND next_try<=? "
