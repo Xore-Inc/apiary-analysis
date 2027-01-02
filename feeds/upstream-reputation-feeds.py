@@ -320,6 +320,9 @@ MISP_BUDGET_S = 600
 # An event with more indicators than this is a bulk list (one CIRCL event holds
 # 270k domains), not an incident: it is recorded as skipped, not loaded.
 MISP_MAX_EVENT_ROWS = 20000
+# Part of the digest of a MISP list: a changed reading of the same events (which
+# attributes count, how a value is kept) is a new list.
+MISP_PARSER_REVISION = 2
 
 LOOKUP_HOSTS = {
     "api.abuseipdb.com",
@@ -980,9 +983,42 @@ MISP_TYPES = {
 }
 
 
-def misp_rows(event: dict, base: str) -> list[dict]:
+def misp_flag(value) -> bool | None:
+    """A MISP boolean in the forms feeds write it (true, 1, "1", "false"). Absent
+    is not set; anything else is None and the attribute is left out (#86)."""
+    if value is None:
+        return False
+    if isinstance(value, int):
+        return bool(value) if value in (0, 1) else None
+    if isinstance(value, str) and value.lower() in ("0", "1", "true", "false"):
+        return value.lower() in ("1", "true")
+    return None
+
+
+def _dicts(value) -> list[dict]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
+        raise ValueError("not a list of objects")
+    return value
+
+
+def misp_attributes(e: dict):
+    """(attribute, deleted) of an event and of its objects: what a deleted event
+    or object holds is deleted with it (#86)."""
+    gone = misp_flag(e.get("deleted"))
+    for a in _dicts(e.get("Attribute")):
+        yield a, (gone, misp_flag(a.get("deleted")))
+    for o in _dicts(e.get("Object")):
+        removed = misp_flag(o.get("deleted"))
+        for a in _dicts(o.get("Attribute")):
+            yield a, (gone, removed, misp_flag(a.get("deleted")))
+
+
+def misp_rows(event: dict, base: str, left_out: dict[str, int] | None = None) -> list[dict]:
     """Detection-worthy (to_ids) indicators of one MISP event, each linked to the
-    event as its "pulse": id, title, author, link."""
+    event as its "pulse": id, title, author, link. `left_out` counts by reason
+    the attributes that give none."""
     e = event.get("Event", event)
     uuid, info = e.get("uuid", ""), (e.get("info") or "")[:300]
     orgc = ((e.get("Orgc") or {}).get("name") or "")[:120]
@@ -991,13 +1027,26 @@ def misp_rows(event: dict, base: str) -> list[dict]:
         for t in (e.get("Tag") or [])
         if t.get("name") and not t["name"].startswith("tlp:")
     ][:8]
-    attrs = list(e.get("Attribute") or [])
-    for o in e.get("Object") or []:
-        attrs.extend(o.get("Attribute") or [])
+    left_out = {} if left_out is None else left_out
+
+    def leave(why: str) -> None:
+        left_out[why] = left_out.get(why, 0) + 1
+
     rows = []
-    for a in attrs:
+    for a, deleted in misp_attributes(e):
         t = MISP_TYPES.get(a.get("type", ""))
-        if not t or not a.get("to_ids") or a.get("deleted"):
+        to_ids = misp_flag(a.get("to_ids"))
+        if True in deleted:
+            leave("deleted")
+            continue
+        if None in deleted or to_ids is None:
+            leave("malformed_flag")
+            continue
+        if not t:
+            leave("unsupported")
+            continue
+        if not to_ids:
+            leave("context" if "to_ids" in a else "no_detection_flag")
             continue
         value = str(a.get("value", "")).strip()
         if "|" in value:
@@ -1029,7 +1078,23 @@ def misp_rows(event: dict, base: str) -> list[dict]:
             row = None
         if row:
             rows.append(row)
+        else:
+            leave("invalid_value")
     return rows
+
+
+def read_misp_event(data: bytes, uuid: str, ts: int, base: str):
+    """(rows, left out by reason) of one event file, or None when it is not the
+    event the manifest names, is older than it says, or cannot be read."""
+    try:
+        doc = json.loads(data)
+        e = doc.get("Event", doc)
+        if str(e.get("uuid", "")).lower() != uuid.lower() or int(e.get("timestamp") or ts) < ts:
+            return None
+        left_out: dict[str, int] = {}
+        return misp_rows(e, base, left_out), left_out
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def dedupe(rows: list[dict]) -> list[dict]:
@@ -1067,7 +1132,12 @@ def abusech_headers(path: str) -> dict:
 def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict], str]:
     """The MISP feed's manifest and its recent events. Event files are cached under
     upstream/<source>/_events (by uuid and timestamp) so a daily run downloads only
-    what changed."""
+    what changed.
+
+    A refresh that could not read every event the manifest names is no version
+    (#88): the one in use stays with its age, what was read stays cached for the
+    next run, and an event counts as withdrawn only when a complete manifest no
+    longer names it."""
     base = d["misp"]
     mresp = http_feed(base + "manifest.json", timeout=300)
     if mresp.status != 200:
@@ -1084,48 +1154,58 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
     )[:MISP_MAX_EVENTS]
     cache = os.path.join(root, "upstream", source, "_events")
     os.makedirs(K.confined(root, cache), exist_ok=True)
-    rows, files, fetched, skipped, oversized = [], [], 0, 0, []
+    rows, files, fetched, oversized = [], [], 0, []
+    missed = {"not downloaded in time": 0, "download failed": 0, "invalid": 0}
+    left_out: dict[str, int] = {}
     started = time.time()
     for ts, uuid in recent:
         K.safe_name(uuid)
         path = os.path.join(cache, f"{uuid}.{ts}.json")
+        data, read = b"", None
         if os.path.exists(K.confined(root, path)):
             with K.confined_open(root, path, "rb") as fh:
                 data = fh.read()
-        else:
+            read = read_misp_event(data, uuid, ts, base)
+        if read is None:
             if time.time() - started > MISP_BUDGET_S:
-                skipped += 1
+                missed["not downloaded in time"] += 1
                 continue
             try:
                 r = http(f"{base}{uuid}.json", timeout=45)
             except OSError:
-                skipped += 1
-                continue
-            if r.status != 200:
-                skipped += 1
+                r = None
+            if r is None or r.status != 200:
+                missed["download failed"] += 1
                 continue
             data = r.body
+            read = read_misp_event(data, uuid, ts, base)
+            if read is None:
+                missed["invalid"] += 1
+                continue
             with K.confined_open(root, path, "wb") as f:
                 f.write(data)
             fetched += 1
-            for old in os.listdir(K.confined(root, cache)):
-                if old.startswith(uuid + ".") and old != os.path.basename(path):
-                    os.unlink(K.confined(root, os.path.join(cache, old)))
-        try:
-            event_rows = misp_rows(json.loads(data), base)
-        except ValueError:
-            continue
+        event_rows, event_left_out = read
+        for why, n in event_left_out.items():
+            left_out[why] = left_out.get(why, 0) + n
         files.append((uuid, ts, K.sha256_bytes(data)))
         if len(event_rows) > MISP_MAX_EVENT_ROWS:
             oversized.append(uuid)
             continue
         rows.extend(event_rows)
+    if n := sum(missed.values()):
+        why = ", ".join(f"{count} {reason}" for reason, count in missed.items() if count)
+        raise ValueError(
+            f"incomplete refresh, {n} of {len(recent)} events not read ({why}); the list in use stays"
+        )
     keep = {f"{u}.{t}.json" for u, t, _ in files}
     for old in os.listdir(K.confined(root, cache)):
         if old not in keep:
             os.unlink(K.confined(root, os.path.join(cache, old)))
     digest = hashlib.sha256(
-        "\n".join(f"{u} {t} {h}" for u, t, h in sorted(files)).encode()
+        "\n".join(
+            [f"parser {MISP_PARSER_REVISION}", *(f"{u} {t} {h}" for u, t, h in sorted(files))]
+        ).encode()
     ).hexdigest()
     manifest_entry = {
         "name": "manifest.json",
@@ -1139,7 +1219,7 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
         "sha256": digest,
         "events": len(files),
         "downloaded_this_run": fetched,
-        "not_yet_downloaded": skipped,
+        "left_out": left_out,
         "skipped_oversized": oversized,
         "url": base + "<uuid>.json",
         "verified": "none-offered",
