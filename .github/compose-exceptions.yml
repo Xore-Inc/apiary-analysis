@@ -8,3 +8,7 @@
   service: yara-scanner
   rule: C005
   reason: reads root-owned captured payloads; DAC_READ_SEARCH only (APIARY-4806)
+- file: stacks/document-pages/stack.yml
+  service: document-pages
+  rule: C005
+  reason: reads captures of every owner and draws each page as nobody; DAC_READ_SEARCH, SETUID, SETGID and KILL only, no network (APIARY-4726)
