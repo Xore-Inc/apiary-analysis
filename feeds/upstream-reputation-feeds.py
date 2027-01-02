@@ -2550,13 +2550,21 @@ def quota_exhausted(db, name: str, ts: float) -> bool:
     )["exhausted_day"] == day_of(ts)
 
 
-def resumes(spec: dict, ts: float) -> str:
-    """When an exhausted budget is next available (UTC date)."""
-    if spec["window"] == "month":
-        d = dt.datetime.fromtimestamp(ts, dt.UTC)
-        first = (d.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
-        return first.strftime("%Y-%m-%d")
-    return day_of(ts + 86400)
+def resumes(db, name: str, ts: float) -> str | None:
+    """The first UTC day a look-up goes out again, from the same counts the pass
+    uses (#128): the first on which the window's use is below the limit, and not
+    before a back-off ends. None when our own count has allowance left, so the
+    provider refused: nothing tells when it stops doing that."""
+    window = PROVIDERS[name]["window"]
+    limit = daily_limit(db, name, ts)[0]
+    if used(db, name, window, ts) < limit:
+        return None
+    midnight = ts // 86400 * 86400
+    for ahead in range(1, 33):
+        at = midnight + ahead * 86400
+        if used(db, name, window, at) < limit:
+            return day_of(max(at, get_state(db, name)["backoff_until"]))
+    return None
 
 
 def quota_row(db, name: str, ts: float) -> dict:
@@ -2941,7 +2949,14 @@ def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
             # fetch ("unchanged"), so the freshness alarm stays quiet; the note
             # says why and until when. Any other run of failures is still "failed".
             status = "unchanged"
-            err = f"quota used up ({quota['used']}/{quota['limit']} per {spec['window']}); lookups resume {resumes(spec, ts)}"
+            count = f"{quota['used']}/{quota['limit']} per {spec['window']}"
+            day = resumes(db, name, ts)
+            err = (
+                f"quota used up ({count}); lookups resume {day}"
+                if day
+                else f"the provider refused more lookups ({count} used); "
+                "when it allows them again is not known"
+            )
         elif st["fails"] >= 3:
             status, err = "failed", st["last_error"]
         else:

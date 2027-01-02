@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -1958,3 +1959,80 @@ def test_a_503_with_a_retry_after_is_not_asked_again_earlier():
     for header in ("3000", _http_date(Clock().t + 3012)):
         sent, _, kept, _, calls = _refused_once(header, status=503)
         assert (kept - sent, calls) == (3012, 1), header
+
+
+# -- analysis#128: when look-ups go on -------------------------------------------
+
+DAY = 86400
+
+
+def _said(tmp_path, ts: float, spent: dict[int, int], limit: int = 10, window: str = "week"):
+    """greynoise's row at `ts` after three refusals, with so many look-ups spent
+    so many days ago; the last error of the row."""
+    saved = dict(urf.PROVIDERS["greynoise"])
+    urf.PROVIDERS["greynoise"].update(limit=limit, window=window, day_cap=None, interval=0.0)
+    try:
+        root = str(tmp_path)
+        db = urf.open_db(root)
+        for ago, n in spent.items():
+            db.execute(
+                "INSERT INTO usage(source, day, n) VALUES('greynoise', ?, ?)",
+                (urf.day_of(ts - ago * DAY), n),
+            )
+        urf.set_state(db, "greynoise", fails=3, exhausted_day=urf.day_of(ts), last_ok=ts)
+        urf.finish_pass(root, db, {}, {}, ts)
+        db.commit()
+        db.close()
+        return json.loads((tmp_path / "status" / "greynoise.json").read_text())["last_error"]
+    finally:
+        urf.PROVIDERS["greynoise"].update(saved)
+
+
+@pytest.mark.parametrize(
+    "spent,limit,days",
+    [
+        ({0: 10}, 10, 7),
+        ({6: 4, 0: 6}, 10, 1),
+        ({1: 4, 0: 6}, 10, 6),
+        ({5: 3, 4: 3, 0: 4}, 5, 3),
+    ],
+)
+def test_the_weekly_allowance_names_the_day_enough_has_dropped_out(tmp_path, spent, limit, days):
+    ts = Clock().t
+    assert _said(tmp_path, ts, spent, limit).endswith(
+        f"lookups resume {urf.day_of(ts + days * DAY)}"
+    )
+
+
+def test_the_day_and_month_allowances_end_where_they_did(tmp_path):
+    december = urf.parse_ts("2026-12-30T12:00:00Z")
+    (tmp_path / "m").mkdir()
+    assert _said(tmp_path / "m", december, {0: 10}, window="month").endswith("resume 2027-01-01")
+    (tmp_path / "d").mkdir()
+    assert _said(tmp_path / "d", december, {0: 10}, window="day").endswith("resume 2026-12-31")
+
+
+def test_a_refusal_with_allowance_left_names_no_date(tmp_path):
+    said = _said(tmp_path, Clock().t, {0: 3})
+    assert "refused" in said and "not known" in said and "resume" not in said
+    assert not re.search(r"\d{4}-\d\d-\d\d", said)
+
+
+def test_the_named_day_is_the_day_the_first_lookup_goes_out(tmp_path):
+    clock = Clock()
+    said = _said(tmp_path, clock.t, {4: 10})
+    named = urf.parse_ts(said.rsplit(" ", 1)[1] + "T00:00:00Z")
+    kd = keydir(str(tmp_path), **{"greynoise-api-key": "GREY-KEY-0001"})
+    saved = dict(urf.PROVIDERS["greynoise"])
+    urf.PROVIDERS["greynoise"].update(limit=10, day_cap=None, interval=0.0)
+    fake = Fake(lambda url, n: (404, {"message": "not observed"}, {}))
+    cands = [{"type": "ip", "value": "8.8.4.4", "priority": 1}]
+    try:
+        clock.t = named - 60
+        run_pass(str(tmp_path), kd, cands, fake, clock, only={"greynoise"}, max_seconds=5)
+        assert not [c for c in fake.calls if "8.8.4.4" in c[0]]
+        clock.t = named + 60
+        run_pass(str(tmp_path), kd, cands, fake, clock, only={"greynoise"}, max_seconds=5)
+        assert [c for c in fake.calls if "8.8.4.4" in c[0]]
+    finally:
+        urf.PROVIDERS["greynoise"].update(saved)
