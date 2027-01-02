@@ -2875,7 +2875,7 @@ def lookup_pass(
         set_state(db, name, last_pass=clock())
     db.commit()
     try:
-        return finish_pass(root, db, report, done, clock())
+        return finish_pass(root, db, report, done, clock(), only)
     finally:
         db.commit()
         db.close()
@@ -2928,9 +2928,14 @@ def not_answering(st: dict, spec: dict, quota: dict, waiting: int, ts: float) ->
     return f"no answer since {iso(st['last_ok'])}; {st['last_error']}"
 
 
-def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
+def finish_pass(
+    root: str, db, report: dict, done: dict, ts: float, only: set[str] | None = None
+) -> dict:
     exported = export_cache(root, db, ts)
     for name, spec in PROVIDERS.items():
+        # A provider a partial pass left out keeps the status of its own last pass (#136).
+        if only and name not in only:
+            continue
         st = get_state(db, name)
         has_key = spec["key"] is None or st["key_status"] != "missing"
         queue_n = db.execute("SELECT COUNT(*) FROM queue WHERE source=?", (name,)).fetchone()[0]

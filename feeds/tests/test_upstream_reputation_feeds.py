@@ -2036,3 +2036,29 @@ def test_the_named_day_is_the_day_the_first_lookup_goes_out(tmp_path):
         assert [c for c in fake.calls if "8.8.4.4" in c[0]]
     finally:
         urf.PROVIDERS["greynoise"].update(saved)
+
+
+# -- analysis#136: a partial pass leaves the other providers' status alone ------
+
+
+def test_a_pass_for_one_provider_writes_no_other_providers_status():
+    clock = Clock()
+    cands = [{"type": "ip", "value": "8.8.4.4", "priority": 5}]
+    fake = Fake(lambda url, n: (404, {}, {}))
+    with tempfile.TemporaryDirectory() as d:
+        kd = keydir(d)
+        run_pass(d, kd, cands, fake, clock)
+        sdir = Path(d) / "status"
+        before = {p.name: p.read_bytes() for p in sdir.glob("*.json")}
+        assert {f"{name}.json" for name in urf.PROVIDERS} <= set(before)
+        clock.t += 3600
+        # greynoise has no key here and was asked for: it is still reported
+        report = run_pass(d, kd, cands, fake, clock, only={"internetdb", "greynoise"})
+        assert report["providers"]["greynoise"] == "disabled"
+        after = {p.name: p.read_bytes() for p in sdir.glob("*.json")}
+        changed = {name for name in before if after[name] != before[name]}
+        assert changed == {"internetdb.json", "greynoise.json"}
+        clock.t += 3600
+        run_pass(d, kd, cands, fake, clock)
+        renewed = {p.name: p.read_bytes() for p in sdir.glob("*.json")}
+        assert all(renewed[f"{name}.json"] != after[f"{name}.json"] for name in urf.PROVIDERS)
