@@ -204,17 +204,23 @@ def now_ms() -> int:
 
 def load_checkpoint(es: Elasticsearch) -> tuple[int, int | None]:
     """Everything up to the first time (epoch millis) is stored; the second is
-    where a cycle that did not end goes on. Only a missing document means a
-    first run. Any other failure ends the cycle: taking it for a first run would
-    skip a backlog older than a day."""
+    where a cycle that did not end goes on. Only an answer that says the document
+    does not exist means a first run. Anything else, a document without a usable
+    time included, ends the cycle and leaves what is stored: taking it for a
+    first run would skip a backlog older than a day."""
     try:
         state = es.get(index=STATE_INDEX, id=STATE_DOC_ID)["_source"]
-    except NotFoundError:
+    except NotFoundError as exc:
+        # A 404 also comes for a missing index, or from something in between.
+        if not (isinstance(exc.body, dict) and exc.body.get("found") is False):
+            raise
         # Start from 24h ago, not the epoch -- avoids a first-run flood from
         # Keycloak's full 90-day event retention (eventsExpiration in
         # apiary-realm.json) landing in ES all at once.
         return now_ms() - 24 * 3600 * 1000, None
-    confirmed = int(state["last_time_ms"])
+    confirmed = state["last_time_ms"]
+    if type(confirmed) is not int or confirmed < 0:  # a bool is an int to isinstance
+        raise Unconfirmed("the stored position is not a time")
     place, written = state.get("next_ms"), state.get("next_at_ms")
     # A place counts for the checkpoint it was written with: whoever sets the
     # checkpoint by hand wants everything behind it read again.
@@ -365,8 +371,9 @@ def run_cycle(es: Elasticsearch, token: str, progress: Progress) -> bool:
             continue
         write_events(es, docs, progress.items)
         start = stop + 1
-        confirmed = progress.confirmed_ms = max(confirmed, stop)
+        confirmed = max(confirmed, stop)
         save_checkpoint(es, confirmed, start if start <= end else None)
+        progress.confirmed_ms = confirmed
         if len(docs) < PAGE_SIZE // 4:
             size = min(size * 2, MAX_WINDOW_MS)
         if time.monotonic() > deadline:

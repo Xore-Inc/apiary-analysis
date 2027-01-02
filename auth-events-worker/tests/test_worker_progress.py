@@ -66,7 +66,8 @@ class Store:
         self.bulks: list[list[str]] = []
         self.bytes: list[int] = []
         self.refuse = lambda event_id, doc: None  # status for one item
-        self.break_state = 0  # status for reads of the checkpoint
+        self.break_state: list[tuple[int, dict]] = []  # answers to the next reads of it
+        self.break_save = 0  # status for writes of the checkpoint
 
     def ids(self) -> set[str]:
         return set(self.docs.get(worker.EVENTS_INDEX, {}))
@@ -117,16 +118,21 @@ def store(monkeypatch, tmp_path):
 
         def do_GET(self):
             _, index, _, doc_id = self.path.split("/")
-            if store.break_state:
-                return self.reply(store.break_state, {"error": {"type": "made_up"}, "status": 1})
+            if doc_id == worker.STATE_DOC_ID and store.break_state:
+                return self.reply(*store.break_state.pop(0))
             doc = store.docs.get(index, {}).get(doc_id)
-            return self.reply(200 if doc else 404, {"found": bool(doc), "_source": doc})
+            answer = {"_index": index, "_id": doc_id, "found": doc is not None}
+            if doc is None:
+                return self.reply(404, answer)
+            return self.reply(200, answer | {"_source": doc})
 
         def do_PUT(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path.startswith("/_bulk"):
                 return self.reply(200, store.bulk(body))
             _, index, _, doc_id = self.path.split("?")[0].split("/")
+            if doc_id == worker.STATE_DOC_ID and store.break_save:
+                return self.reply(store.break_save, {"error": {"type": "made_up"}, "status": 1})
             store.docs.setdefault(index, {})[doc_id] = json.loads(body)
             return self.reply(200, {"result": "updated"})
 
@@ -311,11 +317,80 @@ def test_only_a_missing_checkpoint_is_a_first_run(run, store):
     keycloak = Keycloak()
     assert run(keycloak, MIDNIGHT) is True
     assert keycloak.calls[0][0] == MIDNIGHT - 24 * HOUR - worker.OVERLAP_MS
-    store.break_state = 503
-    keycloak.calls.clear()
-    with pytest.raises(ApiError, match="503"):
-        run(keycloak, MIDNIGHT + 48 * HOUR)
-    assert keycloak.calls == []
+
+
+def answered(code: int, **body) -> tuple[int, dict]:
+    return code, body
+
+
+FAILED_READS = {
+    "not ready": answered(503, error={"type": "made_up"}, status=503),
+    "no index": answered(404, error={"type": "index_not_found_exception"}, status=404),
+    "a 404 from in between": answered(404, message="no such route"),
+    "a position that is a boolean": answered(200, found=True, _source={"last_time_ms": True}),
+    "a position with a fraction": answered(200, found=True, _source={"last_time_ms": 1.5}),
+    "a position that is text": answered(200, found=True, _source={"last_time_ms": "123"}),
+    "a position before 1970": answered(200, found=True, _source={"last_time_ms": -1}),
+    "no position": answered(200, found=True, _source={}),
+}
+
+
+@pytest.mark.parametrize("failure", FAILED_READS.values(), ids=FAILED_READS)
+def test_a_failed_read_of_the_position_skips_no_event(run, store, failure):
+    # The worker was down for three days. Two reads in a row fail, then one works.
+    missed = event("48-hours-old", MIDNIGHT - 48 * HOUR)
+    keycloak = Keycloak([missed])
+    worker.save_checkpoint(store.es, MIDNIGHT - 72 * HOUR)
+    for _ in range(2):
+        store.break_state = [failure]
+        with pytest.raises((ApiError, worker.Unconfirmed, KeyError)):
+            run(keycloak, MIDNIGHT)
+        assert store.checkpoint() == MIDNIGHT - 72 * HOUR
+        assert (keycloak.calls, store.ids()) == ([], set())
+    assert run(keycloak, MIDNIGHT) is True
+    assert store.ids() == {"48-hours-old"}
+
+
+def test_a_position_that_cannot_be_saved_leaves_no_gap_and_no_second_copy(run, store):
+    events = [event(f"e{i}", MIDNIGHT - (48 - i) * HOUR) for i in range(48)]
+    worker.save_checkpoint(store.es, MIDNIGHT - 72 * HOUR)
+    store.break_save = 503
+    progress = worker.Progress()
+    for _ in range(2):
+        with pytest.raises(ApiError, match="503"):
+            run(Keycloak(events), MIDNIGHT, progress=progress)
+        assert store.checkpoint() == MIDNIGHT - 72 * HOUR
+    # Nothing counts as confirmed that a later process would not know of.
+    assert progress.confirmed_ms == MIDNIGHT - 72 * HOUR
+    store.break_save = 0
+    assert run(Keycloak(events), MIDNIGHT, progress=progress) is True
+    assert store.ids() == {e["id"] for e in events}
+    assert progress.items["stored"] == len(events)
+    assert store.checkpoint() == MIDNIGHT
+
+
+def test_a_failing_store_is_asked_once_a_poll(store, monkeypatch, tmp_path):
+    secret = tmp_path / "secret"
+    secret.write_text("made-up")
+    monkeypatch.setattr(worker, "KEYCLOAK_ISSUER_URL", "http://keycloak.test/realms/apiary")
+    monkeypatch.setattr(worker, "KEYCLOAK_CLIENT_SECRET_FILE", str(secret))
+    monkeypatch.setattr(worker, "fetch_admin_token", lambda secret: "token")
+    monkeypatch.setattr(worker, "Elasticsearch", lambda *a, **k: store.es)
+    monkeypatch.setattr(worker, "ensure_index", lambda *a: None)
+    monkeypatch.setattr(store.es, "ping", lambda: True)
+    pauses = []
+
+    def pause(seconds):
+        pauses.append(seconds)
+        if len(pauses) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(worker.time, "sleep", pause)
+    store.break_state = [FAILED_READS["no index"]] * 3
+    with pytest.raises(KeyboardInterrupt):
+        worker.run_worker()
+    assert all(worker.POLL_INTERVAL - 5 < seconds <= worker.POLL_INTERVAL for seconds in pauses)
+    assert json.loads(worker.STATUS_PATH.read_text())["ok"] is False
 
 
 def test_nothing_unlisted_leaves_the_answer(run, store, monkeypatch):
