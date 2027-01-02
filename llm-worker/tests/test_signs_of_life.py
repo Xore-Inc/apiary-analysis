@@ -295,15 +295,39 @@ class HangTests(Case):
         with self.assertRaises(Replaced):
             self.docker.passes(600)
 
-    def test_a_failed_cycle_still_counts_while_nothing_runs(self):
-        self.waiting(1, "id")
+
+class FailingCycleTests(Case):
+    def test_three_failed_cycles_in_a_row_are_counted_and_replace_nothing(self):
         self.cfg = self.docker.cfg = self.worker.config = config(
             enabled=True, dry_run=False, session_enabled=True, poll_interval=300
         )
         self.worker.collect_session_events = MagicMock(side_effect=RuntimeError("made up"))
-        with self.assertRaises(Replaced) as replaced:
-            self.main()
-        self.assertIn("failing stages=session_events", str(replaced.exception))
+        self.main(cycles=3)
+        status = self.status()
+        self.assertEqual(
+            (status["ok"], status["failed_cycles"], status["last_failure"]),
+            (False, 3, "session_events:RuntimeError"),
+        )
+        self.assertIn(
+            "3 cycle(s) in a row failed: session_events:RuntimeError",
+            self.docker.output.getvalue(),
+        )
+
+    def test_a_cycle_that_raises_is_counted_and_a_good_one_ends_the_row(self):
+        self.worker.run_once = MagicMock(
+            side_effect=[OSError("made up"), OSError("made up"), {"events": 0}]
+        )
+        seen = []
+        write = worker.write_status
+
+        def keep(result, ok=True):
+            write(result, ok)
+            status = self.status()
+            seen.append((status["failed_cycles"], status.get("last_failure")))
+
+        with patch.object(worker, "write_status", keep):
+            self.main(cycles=3)
+        self.assertEqual(seen, [(1, "cycle:OSError"), (2, "cycle:OSError"), (0, None)])
 
 
 class StackTests(unittest.TestCase):

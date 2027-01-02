@@ -2410,15 +2410,21 @@ def healthcheck_failure(status: dict[str, Any], maximum_age: int) -> str:
 
 
 def healthcheck(config: Config) -> int:
-    """Healthy while a running cycle gives signs of life in time, whatever the
-    cycle before it reported (#62). Without one, the last cycle's result counts,
-    and it has to be fresh."""
+    """Healthy while the loop gives signs of life in time, in a cycle and in the
+    pause after it (#62). A failed cycle does not make it unhealthy, since a new
+    container repairs nothing there: the status counts the failed cycles in a
+    row and says why. Without a sign, the last status counts, and it has to be
+    fresh and ok."""
     maximum_age = max(90, config.poll_interval * 3)
     sign = read_record(sign_path())
     silent, within = age_of(sign, "at"), (sign or {}).get("within")
-    if silent is not None and isinstance(within, int) and silent <= within:
-        return 0
     status = read_record(STATUS_PATH)
+    if silent is not None and isinstance(within, int) and silent <= within:
+        if status and status.get("failed_cycles"):
+            # Docker keeps the output of a passing check too.
+            failed, last = status["failed_cycles"], status.get("last_failure")
+            print(f"alive, but {failed} cycle(s) in a row failed: {last}")
+        return 0
     age = age_of(status, "updated_at")
     if status is not None and age is not None and status.get("ok") is True and age <= maximum_age:
         return 0
@@ -2827,6 +2833,18 @@ def main() -> int:
         )
         print(f"startup preflight failed: {exc}", file=sys.stderr)
         return 1
+    failed_cycles, last_failure = 0, ""
+
+    def report(result: dict[str, Any], stage_errors: dict[str, str] | None) -> None:
+        nonlocal failed_cycles, last_failure
+        if stage_errors:
+            failed_cycles += 1
+            last_failure = ",".join(f"{name}:{kind}" for name, kind in sorted(stage_errors.items()))
+        elif "yielded_to_gpu_queue" not in result:  # a yielded cycle tried nothing
+            failed_cycles, last_failure = 0, ""
+        why = {"last_failure": last_failure} if failed_cycles else {}
+        write_status({**result, "failed_cycles": failed_cycles, **why}, not stage_errors)
+
     while True:
         started = time.monotonic()
         cycle_ok = True
@@ -2850,24 +2868,24 @@ def main() -> int:
             # A cycle that completed with a failed stage is still a cycle that
             # did useful work -- but it is not healthy, and the healthcheck
             # reads this file.
-            stage_ok = not result.get("stage_errors")
-            cycle_ok = stage_ok
-            write_status(result, stage_ok)
+            cycle_ok = not result.get("stage_errors")
+            report(result, result.get("stage_errors"))
             LOG.info("cycle complete: %s", result)
         except Exception as exc:  # Keep enrichment failures isolated from ingestion.
             cycle_ok = False
             LOG.error("cycle failed safely: %s", type(exc).__name__)
-            write_status(
+            report(
                 {
                     "mode": "dry-run" if config.dry_run else "captured-data",
                     "error": type(exc).__name__,
                 },
-                False,
+                {"cycle": type(exc).__name__},
             )
         if args.once:
             return 0 if cycle_ok else 1
-        elapsed = time.monotonic() - started
-        time.sleep(max(1.0, config.poll_interval - elapsed))
+        pause = max(1.0, config.poll_interval - (time.monotonic() - started))
+        alive(int(pause))
+        time.sleep(pause)
 
 
 if __name__ == "__main__":
