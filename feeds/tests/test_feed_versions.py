@@ -59,7 +59,9 @@ def test_two_lists_within_one_minute_are_two_versions(monkeypatch, tmp_path, clo
     assert versions == sorted(set(versions)) and len(versions) == 3
     assert [listed(tmp_path, "cins-army", v) for v in versions] == [{a, b}, {a, c}, {a, b}]
     assert K.current_version(str(tmp_path), "cins-army") == versions[-1]
+    folders = sorted(p.name for p in (tmp_path / "upstream" / "cins-army").iterdir())
     assert urf.fetch_feed(str(tmp_path), "cins-army", set(), "") == versions[-1] + " (unchanged)"
+    assert sorted(p.name for p in (tmp_path / "upstream" / "cins-army").iterdir()) == folders
     # the next minute sorts after every one of this minute
     clock[0] += real_dt.timedelta(minutes=1)
     exits(monkeypatch, c)
