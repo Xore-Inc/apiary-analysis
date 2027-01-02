@@ -242,3 +242,17 @@ def test_the_log_gives_numbers_and_never_the_key(serve, tmp_path, capsys):
     err = capsys.readouterr().err
     assert f"5000 of {len(body)} bytes" in err and f"{len(body)} of {len(body)} bytes" in err
     assert KEY not in err and "abuse.ch/" not in err
+
+
+@pytest.mark.parametrize("new_version_each_time", [False, True])
+def test_a_continuation_answered_with_the_whole_file_counts_as_a_start(
+    serve, tmp_path, new_version_each_time
+):
+    """A server that ignores Range, or a file that changes under every request,
+    must not be downloaded from the first byte over and over."""
+    body = export()
+    etags = [f'"v{n}"' if new_version_each_time else '"v1"' for n in range(20)]
+    server, _ = serve(*[full(body, etag=etag, send=5000) for etag in etags])
+    with pytest.raises(OSError, match="incomplete"):
+        uks.fetch_abusech(str(tmp_path), "urlhaus", KEY)
+    assert len(server.requests) == uks.EXPORT_STARTS

@@ -945,7 +945,7 @@ def parse_sslbl(ja3: str, certs: str, ips: str) -> list[dict]:
 
 # The longest address the backend asks about (reputation.rs URL_MAX), in bytes. A
 # longer one is left out and counted: a cut one would be an address no source
-# named, and two that begin alike would be one (#87).
+# named, and two that begin alike would be one (#126).
 URL_BYTES = 2048
 
 

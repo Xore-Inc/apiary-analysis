@@ -1,4 +1,4 @@
-"""analysis#87: a web address is kept whole or left out and counted, never cut.
+"""analysis#126: a web address is kept whole or left out and counted, never cut.
 The limit is the backend's: 2048 bytes."""
 
 from __future__ import annotations

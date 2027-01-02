@@ -277,7 +277,10 @@ def http_get_retry(url: str, timeout: int = 120, headers: dict | None = None) ->
 # version (a strong ETag, If-Range, 206 for exactly the missing part); anything
 # else is taken from the first byte again. An export that is not complete is
 # never used. URLhaus: "Please do not fetch it more often than every 5
-# minutes", so a start from the first byte waits that long.
+# minutes", so a start from the first byte waits that long. A continuation the
+# server answers with the whole file is a start too: a new version is read (it
+# is already on its way), the same version means Range is ignored, and both
+# count towards EXPORT_STARTS.
 EXPORT_DEADLINE_S = 45 * 60
 EXPORT_MAX_BYTES = 512 << 20
 EXPORT_STARTS = 3
@@ -300,6 +303,7 @@ def fetch_export(url: str, name: str, timeout: int = 120) -> bytes:
     deadline = _clock() + EXPORT_DEADLINE_S
     last_start = None
     wait, why = 0.0, "no answer"
+    turned = ignored = False  # a continuation was answered with the whole file
 
     def say(text: str) -> None:
         print(f"upstream-knowledge-sync: {name} {text}", file=sys.stderr)
@@ -308,6 +312,7 @@ def fetch_export(url: str, name: str, timeout: int = 120) -> bytes:
         if requests:
             idle = 0 if len(body) > had else idle + 1
         resume = bool(etag and 0 < len(body) < total) and idle < EXPORT_IDLE
+        resume = resume and not ignored and not (turned and starts >= EXPORT_STARTS)
         if resume:
             if continuations >= EXPORT_CONTINUATIONS:
                 break
@@ -351,6 +356,10 @@ def fetch_export(url: str, name: str, timeout: int = 120) -> bytes:
                         body.clear()
                         continue
                 elif resp.status == 200:
+                    if resume:
+                        turned, ignored = True, resp.headers.get("ETag", "") == etag
+                        starts += 1
+                        last_start = began
                     body.clear()
                     had = 0
                     length = resp.headers.get("Content-Length", "")

@@ -1878,7 +1878,7 @@ def test_only_a_real_network_number_becomes_a_row():
     assert [(r["value"], r["tags"]) for r in rows] == [("4294967295", ["NL"]), ("64500", [])]
 
 
-# -- analysis#126: Retry-After -----------------------------------------------
+# -- analysis#87: Retry-After -----------------------------------------------
 
 
 def _refused_once(header: str, status: int = 429, clock: Clock | None = None):
