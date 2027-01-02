@@ -1397,8 +1397,7 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             refuse_shrunk(root, source, cur, lost)
         if unchanged:
             return cur + " (unchanged)"
-    version = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
-    sdir, vdir = K.version_dir(root, source, version)
+    version, sdir, vdir = K.new_version(root, source)
     for (_u, r), f in zip(
         raws, [x for x in files if "bytes" in x and x.get("name") != "events"], strict=False
     ):
@@ -1443,7 +1442,9 @@ def prune(root: str, source: str) -> None:
     sdir = os.path.join(root, "upstream", source)
     cur = K.current_version(root, source)
     versions = sorted(
-        v for v in os.listdir(K.confined(root, sdir)) if re.match(r"^\d{4}-\d\d-\d\dT\d{4}Z$", v)
+        v
+        for v in os.listdir(K.confined(root, sdir))
+        if re.match(r"^\d{4}-\d\d-\d\dT\d{4}Z(\.\d{3,})?$", v)
     )
     for v in versions[:-KEEP_VERSIONS]:
         if v == cur:

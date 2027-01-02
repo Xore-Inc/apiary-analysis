@@ -677,6 +677,32 @@ def version_dir(root: str, source: str, version: str) -> tuple[str, str]:
     return sdir, vdir
 
 
+def new_version(root: str, source: str) -> tuple[str, str, str]:
+    """(version, source dir, version dir) for a list that differs from the ones
+    there are: named by the minute, a further one of the same minute with a
+    number behind it, which keeps them in the order of time (#135). The folder is
+    created here and was not there before."""
+    stamp = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
+    sdir = os.path.join(root, "upstream", source)
+    os.makedirs(confined(root, sdir), exist_ok=True)
+    # Behind the highest number of this minute: an older, pruned name is not reused.
+    taken = [
+        int(v[len(stamp) + 1 :] or 0)
+        for v in os.listdir(confined(root, sdir))
+        if v == stamp or v.startswith(stamp + ".")
+    ]
+    number = max(taken, default=-1) + 1
+    while True:
+        version = f"{stamp}.{number:03d}" if number else stamp
+        vdir = os.path.join(sdir, version)
+        try:
+            os.mkdir(confined(root, vdir))
+        except FileExistsError:
+            number += 1
+            continue
+        return version, sdir, vdir
+
+
 def current_version(root: str, source: str) -> str | None:
     link = os.path.join(root, "upstream", source, "current")
     return os.readlink(link) if os.path.islink(link) else None
@@ -1146,8 +1172,7 @@ def fetch_abusech(root: str, feed: str, key: str) -> str:
     rows = ABUSECH_PARSERS[feed](data.decode("utf-8", "replace"))
     if not rows:
         raise ValueError(f"{feed}: the export holds no parseable rows")
-    version = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
-    sdir, vdir = version_dir(root, feed, version)
+    version, sdir, vdir = new_version(root, feed)
     entry = write_file(
         root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
     )
