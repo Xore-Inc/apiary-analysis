@@ -939,20 +939,29 @@ def parse_sslbl(ja3: str, certs: str, ips: str) -> list[dict]:
     return rows
 
 
-def parse_openphish(text: str) -> list[dict]:
+# The longest address the backend asks about (reputation.rs URL_MAX), in bytes. A
+# longer one is left out and counted: a cut one would be an address no source
+# named, and two that begin alike would be one (#87).
+URL_BYTES = 2048
+
+
+def parse_openphish(text: str, left_out: dict[str, int] | None = None) -> list[dict]:
     rows, seen = [], set()
     for line in _clean_lines(text):
         if not line.startswith(("http://", "https://")):
             continue
-        rows.append(
-            {
-                "type": "url",
-                "value": line[:2000],
-                "threat": "phishing",
-                "tags": ["phishing"],
-                "reference": "https://openphish.com/",
-            }
-        )
+        if len(line.encode()) <= URL_BYTES:
+            rows.append(
+                {
+                    "type": "url",
+                    "value": line,
+                    "threat": "phishing",
+                    "tags": ["phishing"],
+                    "reference": "https://openphish.com/",
+                }
+            )
+        elif left_out is not None:
+            left_out["url_too_long"] = left_out.get("url_too_long", 0) + 1
         host = (urllib.parse.urlsplit(line).hostname or "").lower()
         if host and host not in seen and DOMAIN.match(host):
             seen.add(host)
@@ -1049,7 +1058,7 @@ def misp_rows(event: dict, base: str, left_out: dict[str, int] | None = None) ->
             leave("context" if "to_ids" in a else "no_detection_flag")
             continue
         value = str(a.get("value", "")).strip()
-        if "|" in value:
+        if "|" in a.get("type", ""):
             value = value.split("|")[0]
         value = value.lower() if t in ("domain", "sha256", "ja3", "cert_sha1") else value
         common = {
@@ -1069,7 +1078,10 @@ def misp_rows(event: dict, base: str, left_out: dict[str, int] | None = None) ->
         elif t == "sha256" and SHA256.match(value):
             row = {"type": "sha256", "value": value, **common}
         elif t == "url" and value.startswith(("http://", "https://")):
-            row = {"type": "url", "value": value[:2000], **common}
+            if len(value.encode()) > URL_BYTES:
+                leave("url_too_long")
+                continue
+            row = {"type": "url", "value": value, **common}
         elif t == "ja3" and re.fullmatch(r"[0-9a-f]{32}", value):
             row = {"type": "ja3", "value": value, **common}
         elif t == "cert_sha1" and re.fullmatch(r"[0-9a-f]{40}", value):
@@ -1265,6 +1277,7 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
     raws: list[tuple[str, Resp]] = []
     published = ""
     per_file: list[list[dict]] = []
+    left_out: dict[str, int] = {}
     if d.get("misp"):
         rows, files, content_hash = fetch_misp(root, source, d)
         urls = [d["misp"] + "manifest.json"]
@@ -1296,7 +1309,7 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
         elif p == "sslbl":
             rows = parse_sslbl(*texts)
         elif p == "openphish":
-            rows = parse_openphish(texts[0])
+            rows = parse_openphish(texts[0], left_out)
         else:
             raise ValueError(f"no parser {p}")
         rows = dedupe(rows)
@@ -1369,6 +1382,7 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             "counts": {
                 "iocs": len(rows),
                 "dropped_private_or_own": len(dropped),
+                **left_out,
                 **{f"type_{k}": v for k, v in sorted(kinds.items())},
             },
         },
