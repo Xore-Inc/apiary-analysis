@@ -26,7 +26,7 @@
    ]
   },
   {
-   "digest": "sha256:9f0df5c155bfc4504cd40ab7b8d5137cc42556477fd6719d95158746475ae935",
+   "digest": "sha256:b02daed1eb2ad8f45e9e050dbdaaa5917ec6e6dbb13415f671ba1b7241268a2e",
    "name": "ghcr.io/xore-inc/honeypot-document-pages",
    "stacks": [
     "document-pages"
