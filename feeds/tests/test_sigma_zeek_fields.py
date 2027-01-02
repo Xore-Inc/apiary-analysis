@@ -6,10 +6,12 @@ instead, and a rule that would still need such a search is refused.
 The conversions need pySigma: tests/sigma.sh runs this file in the Sigma image."""
 
 import argparse
+import datetime as dt
 import importlib.util
 import json
 import tempfile
 import unittest
+import urllib.error
 import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
@@ -142,7 +144,8 @@ class RunTest(unittest.TestCase):
         report = feeds.sigma_run(self.root, Es(mapped=()))
         self.assertEqual(report["error_count"], 20)
         self.assertIn("not mapped: zeek_kw.uri", report["errors"][0]["error"])
-        self.assertFalse(Path(self.root, "sigma/run-state.json").exists(), "the window must stay")
+        state = json.loads(Path(self.root, "sigma/run-state.json").read_text())
+        self.assertEqual(state["behind"], {"r1|zeek-http": report["since"].replace("+00:00", "Z")})
 
     def test_only_events_with_the_copies_are_judged(self):
         self.assertIn({"range": {"zeek_kw.schema": {"gte": 2}}}, QUERY["filter"]["bool"]["filter"])
@@ -195,6 +198,110 @@ class RunTest(unittest.TestCase):
             self.assertEqual((row["account"], row["action"]), ("someone", "sigma-recheck"))
             self.assertEqual(row["count"], {"withdrawn": 3, "added": 1})
             self.assertIn(feeds.DETECTIONS_INDEX, row["target"])
+
+
+class Rules:
+    """Searches per rule: refused while its name is in `down`, else `answers`."""
+
+    def __init__(self):
+        self.down, self.answers, self.since, self.stored = set(), {}, {}, {}
+
+    def req(self, method, path, body=None, ndjson=None, timeout=0):
+        if "_delete_by_query" in path:
+            return {}
+        if "_bulk" in path:
+            items, lines = [], [json.loads(line) for line in ndjson.splitlines()]
+            for action, doc in zip(lines[::2], lines[1::2], strict=True):
+                op, meta = next(iter(action.items()))
+                there = meta["_id"] in self.stored
+                if op == "create" and there:
+                    items.append({op: {"status": 409, "error": {"type": "version_conflict"}}})
+                    continue
+                self.stored[meta["_id"]] = doc
+                items.append({op: {"status": 201}})
+            return {"errors": False, "items": items}
+        name = body["query"]["bool"]["filter"][1]["query_string"]["query"]
+        self.since[name] = body["query"]["bool"]["filter"][0]["range"]["@timestamp"]["gte"]
+        if name in self.down:
+            raise urllib.error.HTTPError(path, 500, "down", {}, None)
+        return self.answers.get(name, {"hits": {"hits": []}})
+
+
+class WindowTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        release = Path(tmp.name, "sigma/releases/v1")
+        release.mkdir(parents=True)
+        queries = [{"rule": {"id": n, "title": n}, "target": "t", "index": "i", "query": n} for n in ("a", "b")]  # fmt: skip
+        (release / "queries.json").write_text(json.dumps(queries))
+        (release / "manifest.json").write_text(json.dumps({"version": "v1"}))
+        (release.parents[1] / "current").symlink_to("releases/v1")
+        self.es = Rules()
+
+    def run_at(self, minute):
+        clock = dt.datetime(2027, 1, 2, 12, tzinfo=dt.UTC) + dt.timedelta(minutes=minute)
+
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock
+
+        with patch.object(feeds.dt, "datetime", Clock):
+            return feeds.sigma_run(self.root, self.es)
+
+    def status(self):
+        return json.loads(Path(self.root, "status/sigma-run.json").read_text())
+
+    def test_a_failed_rule_searches_what_it_missed_and_holds_up_no_other(self):
+        self.run_at(0)
+        self.es.down = {"b"}
+        first = self.run_at(15)
+        missed = self.es.since["b"]
+        self.assertEqual((first["error_count"], first["behind"]), (1, 1))
+        self.assertEqual(self.status()["status"], "failed")
+        self.run_at(30)
+        self.assertEqual(self.es.since["b"], missed)
+        self.assertGreater(self.es.since["a"], missed)
+        self.es.down = set()
+        self.assertEqual(self.run_at(45)["behind"], 0)
+        self.assertEqual(self.es.since["b"], missed)
+        self.assertEqual(self.status()["status"], "ok")
+        self.run_at(60)
+        self.assertEqual(self.es.since["b"], self.es.since["a"])
+
+    def test_a_rule_that_never_works_goes_back_two_days_at_most(self):
+        self.es.down = {"b"}
+        self.run_at(0)
+        self.run_at(5 * 1440)
+        self.assertEqual(self.es.since["b"], "2027-01-05T11:59:00+00:00")
+        self.assertEqual(self.status()["status"], "failed")
+        self.assertIn("1 behind", self.status()["last_error"])
+
+    def test_an_answer_from_some_shards_only_is_a_failure(self):
+        self.es.answers["b"] = {"_shards": {"failed": 1}, "hits": {"hits": []}}
+        self.assertEqual(self.run_at(0)["behind"], 1)
+
+    def test_a_catch_up_with_a_full_page_goes_on_from_the_last_hit(self):
+        self.es.down = {"b"}
+        self.run_at(0)
+        self.es.down = set()
+        hit = {"_index": "i", "_id": "1", "_source": {"@timestamp": "2027-01-02T11:00:00.000Z"}}
+        self.es.answers["b"] = {"hits": {"hits": [hit]}}
+        with patch.object(feeds, "MAX_HITS_PER_RULE", 1):
+            self.assertEqual(self.run_at(15)["behind"], 1)
+            self.run_at(30)
+        self.assertEqual(self.es.since["b"], "2027-01-02T11:00:00+00:00")
+
+    def test_detected_at_stays_the_first_time(self):
+        hit = {"_index": "i", "_id": "1", "_source": {"@timestamp": "2027-01-02T11:58:00Z"}}
+        self.es.answers["a"] = {"hits": {"hits": [hit]}}
+        self.assertEqual(self.run_at(0)["stored"], 1)
+        (doc,) = self.es.stored.values()
+        doc["detected_at"] = "first"
+        self.assertEqual(self.run_at(15)["stored"], 0)
+        self.assertEqual([d["detected_at"] for d in self.es.stored.values()], ["first"])
 
 
 if __name__ == "__main__":

@@ -854,15 +854,35 @@ def unmapped_copies(es: Es, queries: list[dict]) -> set[str]:
     return {f for f in used if not set(caps.get("fields", {}).get(f, {})) & set(searchable)}
 
 
-def store(es: Es, q: dict, hits: list[dict], release: str) -> str:
-    """Write a rule's detections; the first error, or nothing."""
+def store(es: Es, q: dict, hits: list[dict], release: str, op: str = "create") -> tuple[int, str]:
+    """Write a rule's detections: how many were written, and the first error or
+    nothing. `create` leaves a stored detection as it is, so `detected_at` stays
+    the time it was first found; `index` writes it anew."""
     lines = []
     for h in hits:
         did, doc = detection_doc(q, h, release)
-        lines += [json.dumps({"index": {"_id": did}}), json.dumps(doc)]
+        lines += [json.dumps({op: {"_id": did}}), json.dumps(doc)]
     out = es.req("POST", f"/{DETECTIONS_INDEX}/_bulk", ndjson="\n".join(lines) + "\n")
-    bad = [i for i in out.get("items", []) if i.get("index", {}).get("error")]
-    return json.dumps(bad[0])[:300] if bad else ""
+    items = [i.get(op, {}) for i in out.get("items", [])]
+    there = sum(op == "create" and i.get("status") == 409 for i in items)
+    bad = [i for i in items if i.get("error") and not (op == "create" and i.get("status") == 409)]
+    return len(hits) - there - len(bad), json.dumps(bad[0])[:300] if bad else ""
+
+
+def _time(value: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def rule_key(q: dict) -> str:
+    return f"{q['rule']['id']}|{q['target']}"
+
+
+def cut_short(res: dict) -> str:
+    """Why an answered search did not cover everything, or nothing."""
+    if res.get("timed_out"):
+        return "search timed out"
+    failed = (res.get("_shards") or {}).get("failed")
+    return f"{failed} shards failed" if failed else ""
 
 
 def sigma_run(
@@ -873,6 +893,11 @@ def sigma_run(
     overlap_s: int = 300,
     dry_run: bool = False,
 ) -> dict:
+    """Run every active query over the events since the last run.
+
+    A query that fails keeps its own window start in the run state (`behind`)
+    and searches from there until it works again, at most two days back. The
+    other queries are not held up."""
     urf = _urf()
     rdir, man = urf.active_release(root, "sigma")
     queries = urf.read_json(root, os.path.join(rdir, "queries.json"))
@@ -880,25 +905,31 @@ def sigma_run(
     state = urf.read_json(root, state_path) if os.path.exists(state_path) else {}
     end = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=lag_s)
     if state.get("until"):
-        start = dt.datetime.fromisoformat(state["until"].replace("Z", "+00:00")) - dt.timedelta(
-            seconds=overlap_s
-        )
+        start = _time(state["until"]) - dt.timedelta(seconds=overlap_s)
     else:
         start = end - dt.timedelta(minutes=lookback_min)
-    start = max(start, end - dt.timedelta(days=2))
-    rng = {"range": {"@timestamp": {"gte": start.isoformat(), "lt": end.isoformat()}}}
+    oldest = end - dt.timedelta(days=2)
+    start = max(start, oldest)
+    was_behind = state.get("behind") or {}
+    behind: dict[str, dt.datetime] = {}
     stored, rules_hit, errors = 0, {}, []
+
+    def keep(q: dict, since: dt.datetime) -> None:
+        key = rule_key(q)
+        behind[key] = min(since, behind.get(key, since))
+
+    def failed(q: dict, since: dt.datetime, error: str) -> None:
+        keep(q, since)
+        errors.append({"rule": q["rule"]["id"], "target": q["target"], "error": error})
+
     unmapped = unmapped_copies(es, queries)
     for q in queries:
+        missed = was_behind.get(rule_key(q))
+        since = max(min(_time(missed), start), oldest) if missed else start
+        rng = {"range": {"@timestamp": {"gte": since.isoformat(), "lt": end.isoformat()}}}
         lost = sorted(f for f in unmapped if f in q["query"])
         if lost:
-            errors.append(
-                {
-                    "rule": q["rule"]["id"],
-                    "target": q["target"],
-                    "error": f"not mapped: {', '.join(lost)}; run elasticsearch-setup.sh",
-                }
-            )
+            failed(q, since, f"not mapped: {', '.join(lost)}; run elasticsearch-setup.sh")
             continue
         body = {
             "size": MAX_HITS_PER_RULE,
@@ -910,23 +941,29 @@ def sigma_run(
                 "POST", f"/{q['index']}/_search?ignore_unavailable=true&allow_no_indices=true", body
             )
         except urllib.error.HTTPError as e:
-            errors.append(
-                {"rule": q["rule"]["id"], "target": q["target"], "error": f"HTTP {e.code}"}
-            )
+            failed(q, since, f"HTTP {e.code}")
             continue
         except (urllib.error.URLError, TimeoutError, OSError) as e:
-            errors.append({"rule": q["rule"]["id"], "target": q["target"], "error": str(e)[:200]})
+            failed(q, since, str(e)[:200])
             continue
         hits = (res.get("hits") or {}).get("hits") or []
+        if partial := cut_short(res):
+            failed(q, since, partial)
+        elif missed and len(hits) >= MAX_HITS_PER_RULE:
+            # More than one run takes: go on from the last hit next time.
+            last = _time(hits[-1]["_source"]["@timestamp"])
+            if last > since:
+                keep(q, last)
         if not hits:
             continue
         if dry_run:
             stored += len(hits)
             rules_hit[q["rule"]["id"]] = rules_hit.get(q["rule"]["id"], 0) + len(hits)
             continue
-        if error := store(es, q, hits, man["version"]):
-            errors.append({"rule": q["rule"]["id"], "error": error})
-        stored += len(hits)
+        new, error = store(es, q, hits, man["version"])
+        if error:
+            failed(q, since, error)
+        stored += new
         rules_hit[q["rule"]["id"]] = rules_hit.get(q["rule"]["id"], 0) + len(hits)
     if not dry_run:
         # Retention: detections are derived data; the events they point at
@@ -949,6 +986,7 @@ def sigma_run(
         "rules_hit": len(rules_hit),
         "errors": errors[:20],
         "error_count": len(errors),
+        "behind": len(behind),
         "ran_at": now(),
     }
     if dry_run:
@@ -958,24 +996,27 @@ def sigma_run(
             for k, v in rules_hit.items()
         }
         return report
-    # The window only advances when most queries ran: a cluster outage must
-    # not skip events.
-    if len(errors) <= max(5, len(queries) // 20):
-        urf.write_json(
-            root,
-            state_path,
-            {
-                "until": end.isoformat().replace("+00:00", "Z"),
-                "release": man["version"],
-                "last": report,
-            },
-        )
+    # The position moves on for all: what did not run has its own in `behind`.
+    urf.write_json(
+        root,
+        state_path,
+        {
+            "until": end.isoformat().replace("+00:00", "Z"),
+            "behind": {k: v.isoformat().replace("+00:00", "Z") for k, v in behind.items()},
+            "release": man["version"],
+            "last": report,
+        },
+    )
+    problems = [f"{len(errors)} queries failed"] if errors else []
+    if behind:
+        first = min(behind.values()).isoformat(timespec="seconds").replace("+00:00", "Z")
+        problems.append(f"{len(behind)} behind, the oldest since {first}")
     urf.write_status(
         root,
         "sigma-run",
-        "ok" if not errors else "failed" if len(errors) > len(queries) // 20 else "ok",
+        "failed" if problems else "ok",
         man["version"],
-        error="" if not errors else f"{len(errors)} queries failed",
+        error="; ".join(problems),
         stale_after_hours=2,
         schedule="every 15 min",
         extra={
@@ -986,6 +1027,7 @@ def sigma_run(
                 "rules_hit": len(rules_hit),
                 "queries": len(queries),
                 "errors": len(errors),
+                "behind": len(behind),
             },
             "window_until": report["until"],
         },
@@ -1131,7 +1173,8 @@ def sigma_recheck(
                 ]
                 page = {"size": 100, "query": {"bool": {"filter": f}}}
                 res = es.req("POST", f"/{q['index']}/_search?ignore_unavailable=true", page)
-                if error := store(es, q, res["hits"]["hits"], man["version"]):
+                error = store(es, q, res["hits"]["hits"], man["version"], op="index")[1]
+                if error:
                     raise ValueError(f"storing failed for rule {q['rule']['id']}: {error}")
                 changed["added"] += len(res["hits"]["hits"])
         if active or found:
