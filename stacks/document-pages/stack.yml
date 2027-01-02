@@ -1,0 +1,105 @@
+# APIARY-4726: still pictures of the pages of captured PDF files, drawn by
+# payload-analysis/document-pages and read by the backend's API. A stack of its
+# own, so that deploying it moves no other scanner.
+#
+# - The documents come from visitors. The service has no way off the host and no
+#   peer (an internal overlay nothing else joins, as in stacks/payload-analysis),
+#   a read-only root, and each page is drawn by a process of its own as nobody.
+# - Only folders with captured files are mounted, each read-only. The backend's
+#   state is not: its owner is nobody, too.
+# - The pictures are the volume document-pages. This stack makes it, the
+#   backend-api stack mounts it read-only.
+services:
+  document-pages:
+    image: ghcr.io/xore-inc/honeypot-document-pages@sha256:9f0df5c155bfc4504cd40ab7b8d5137cc42556477fd6719d95158746475ae935
+    user: "0:0"
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # Reads captures of every owner; draws as nobody and ends what is left of it.
+    cap_add: [DAC_READ_SEARCH, SETUID, SETGID, KILL]
+    environment:
+      PAGES_PAYLOAD_ROOTS: /payloads/dionaea/binaries:/payloads/cowrie:/payloads/uploads:/payloads/run-downloads
+      PAGES_OUT: /pages
+      PAGES_INTERVAL: "300"
+    volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 134217728
+      - type: volume
+        source: dionaea-lib
+        target: /payloads/dionaea
+        read_only: true
+      - type: bind
+        source: /opt/stacks/apiary/logs/cowrie/downloads
+        target: /payloads/cowrie
+        read_only: true
+      - type: bind
+        source: /var/lib/apiary-uploads/samples
+        target: /payloads/uploads
+        read_only: true
+      - type: bind
+        source: /var/lib/apiary-uploads/run-downloads
+        target: /payloads/run-downloads
+        read_only: true
+      - type: volume
+        source: document-pages
+        target: /pages
+    networks: [isolated]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os; os.kill(1, 0)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      mode: replicated
+      # One writer of the pictures.
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.sensor == true
+      restart_policy:
+        condition: any
+        delay: 10s
+        window: 60s
+      update_config:
+        parallelism: 1
+        delay: 5s
+        monitor: 60s
+        failure_action: rollback
+        max_failure_ratio: 0
+        order: stop-first
+      rollback_config:
+        parallelism: 1
+        delay: 0s
+        monitor: 60s
+        failure_action: pause
+        order: stop-first
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 2G
+          pids: 64
+      labels:
+        apiary.pause: never
+        apiary.pause.reason: "pipeline stage, not a decoy; NEVER in scripts/honeypot-pause.sh"
+
+volumes:
+  dionaea-lib:
+    external: true
+    name: dionaea-lib
+  document-pages:
+    name: document-pages
+
+networks:
+  # Stands in for `network_mode: none`: internal, no other member.
+  isolated:
+    driver: overlay
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.200.81.0/24
+    driver_opts:
+      com.docker.network.driver.mtu: "1310"
