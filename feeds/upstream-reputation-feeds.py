@@ -61,6 +61,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import email.utils
 import hashlib
 import importlib.util
 import ipaddress
@@ -2467,6 +2468,34 @@ def read_allowance(db, name: str, key: str, ts: float) -> None:
     db.commit()
 
 
+# The longest hold a Retry-After sets: one monthly allowance. A later date is a
+# fault of the answer, not a reason to stop for years.
+RETRY_AFTER_MAX_S = 31 * 86400
+
+
+def retry_after(header: str, received: float) -> float | None:
+    """Seconds to wait, counted from when the answer was received (RFC 9110
+    10.2.3: seconds or a date); None when the header asks for no wait at all."""
+    text = header.strip()
+    if re.fullmatch(r"[0-9]{1,18}", text):
+        wait = float(text)
+    else:
+        try:
+            at = email.utils.parsedate_to_datetime(text)
+            # The old asctime form names no zone; every HTTP date is GMT.
+            wait = (at if at.tzinfo else at.replace(tzinfo=dt.UTC)).timestamp() - received
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return min(wait, RETRY_AFTER_MAX_S) if wait > 0 else None
+
+
+def hold_until(st: dict, ts: float) -> float:
+    """When the provider is asked again at the earliest: the back-off, and the end
+    of the day when the provider closed it."""
+    closed = st["exhausted_day"] == day_of(ts)
+    return max(st["backoff_until"], ts // 86400 * 86400 + 86400 if closed else 0)
+
+
 def quota_exhausted(db, name: str, ts: float) -> bool:
     """Out of budget for now: the window's limit is spent, or the provider said so today."""
     spec = PROVIDERS[name]
@@ -2502,7 +2531,7 @@ def quota_row(db, name: str, ts: float) -> dict:
         "remaining": max(0, limit - u),
         "interval_s": spec["interval"],
         "provider_limit": rate or None,
-        "backoff_until": iso(st["backoff_until"]) if st["backoff_until"] > ts else None,
+        "backoff_until": iso(hold_until(st, ts)) if st["backoff_until"] > ts else None,
     }
 
 
@@ -2702,6 +2731,10 @@ def lookup_pass(
             db.commit()
             continue
         outcome, doc, resp = do_lookup(db, name, itype, value, active[name], ts, own, domains)
+        received = clock()
+        asked_wait = (
+            retry_after(resp.headers.get("retry-after", ""), received) if resp is not None else None
+        )
         if waiting and outcome != "skip":
             bump(db, f"{name}:waiting", ts)
         if warned and outcome != "skip":
@@ -2747,15 +2780,14 @@ def lookup_pass(
         elif outcome == "rate":
             st = get_state(db, name)
             fails = st["fails"] + 1
-            ra = resp.headers.get("retry-after", "") if resp is not None else ""
-            wait_s = int(ra) if ra.isdigit() else min(6 * 3600, 60 * 2**fails)
+            wait_s = math.ceil(asked_wait or min(6 * 3600, 60 * 2**fails))
             if wait_s >= 3600 * 3 or resp is not None and resp.status == 402:
-                set_state(db, name, exhausted_day=day_of(ts))
+                set_state(db, name, exhausted_day=day_of(received))
             set_state(
                 db,
                 name,
                 fails=fails,
-                backoff_until=ts + wait_s,
+                backoff_until=received + wait_s,
                 last_error=f"rate limited (HTTP {resp.status if resp is not None else '?'}), backing off {wait_s}s",
             )
         else:  # retry: this indicator or the provider failed for now
@@ -2773,11 +2805,14 @@ def lookup_pass(
                     (attempts, ts + min(6 * 3600, 600 * 2**attempts), name, value),
                 )
             code = resp.status if resp is not None else "transport"
+            until = ts + min(3600, 30 * 2 ** min(fails, 7))
+            if asked_wait and resp.status == 503:
+                until = max(until, received + math.ceil(asked_wait))
             set_state(
                 db,
                 name,
                 fails=fails,
-                backoff_until=ts + min(3600, 30 * 2 ** min(fails, 7)),
+                backoff_until=until,
                 last_error=f"HTTP {code}, backing off",
             )
         db.commit()

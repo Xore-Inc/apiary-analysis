@@ -4,6 +4,7 @@ domains; cache, budget, backoff, rejected keys) and key handling."""
 
 from __future__ import annotations
 
+import email.utils
 import http.client
 import importlib.util
 import io
@@ -1812,3 +1813,86 @@ def test_only_a_real_network_number_becomes_a_row():
     lines += [{"asn": (1 << 32) - 1, "rir": {"a": 1}, "cc": "NL"}, {"asn": 64500, "cc": "x" * 21}]
     rows = urf.parse_asndrop("\n".join(json.dumps(line) for line in lines))
     assert [(r["value"], r["tags"]) for r in rows] == [("4294967295", ["NL"]), ("64500", [])]
+
+
+# -- analysis#126: Retry-After -----------------------------------------------
+
+
+def _refused_once(header: str, status: int = 429, clock: Clock | None = None):
+    """One crowdsec lookup sent at T and answered 12 s later with `header`.
+    Returns (T, the clock, the hold kept, the published hold, the calls)."""
+    clock = clock or Clock()
+    sent = clock.t
+    saved = dict(urf.PROVIDERS["crowdsec"])
+    urf.PROVIDERS["crowdsec"].update(limit=1000, day_cap=None, interval=0.0)
+
+    def script(url, n):
+        clock.t += 12
+        return status, {"message": "slow"}, {"retry-after": header}
+
+    fake = Fake(script)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            kd = keydir(d, **{"crowdsec-api-key": "CROWD-KEY-0001"})
+            root = os.path.join(d, "k")
+            os.makedirs(root)
+            cands = [{"type": "ip", "value": "8.8.4.4", "priority": 1}]
+            run_pass(root, kd, cands, fake, clock, only={"crowdsec"}, max_seconds=5)
+            published = json.loads(Path(root, "status", "crowdsec.json").read_text())["quota"]
+            db = urf.open_db(root)
+            kept = urf.get_state(db, "crowdsec")["backoff_until"]
+            db.close()
+            # a restart before the time is up asks nothing
+            if kept - clock.t > 2:
+                clock.t = kept - 1
+                run_pass(root, kd, cands, fake, clock, only={"crowdsec"}, max_seconds=0.5)
+    finally:
+        urf.PROVIDERS["crowdsec"].update(saved)
+    return sent, clock, kept, published["backoff_until"], len(fake.calls)
+
+
+def _http_date(ts: float) -> str:
+    return email.utils.formatdate(ts, usegmt=True)
+
+
+def test_a_retry_after_in_seconds_or_as_a_date_counts_from_the_answer():
+    start = Clock().t
+    for header in ("90", _http_date(start + 102)):
+        sent, _, kept, published, calls = _refused_once(header)
+        assert (kept - sent, calls) == (102, 1), header
+        assert published == urf.iso(sent + 102)
+    # the older forms of a date, both read as GMT
+    at = urf.dt.datetime.fromtimestamp(start + 3000, urf.dt.UTC)
+    for header in (at.strftime("%A, %d-%b-%y %H:%M:%S GMT"), at.strftime("%a %b %e %H:%M:%S %Y")):
+        sent, _, kept, _, _ = _refused_once(header)
+        assert kept - sent == 3000, header
+
+
+def test_a_useless_retry_after_gets_a_bounded_wait_and_an_absurd_one_a_limited_hold():
+    start = Clock().t
+    for header in ("", "soon", "0", "-5", "²", _http_date(start - 3600)):
+        sent, _, kept, _, _ = _refused_once(header)
+        assert 0 < kept - sent <= 6 * 3600, header
+    for header in ("9999999999", "Fri, 31 Dec 9999 23:59:59 GMT", "1" * 5000):
+        sent, _, kept, _, _ = _refused_once(header)
+        assert kept - sent <= urf.RETRY_AFTER_MAX_S + 12, header[:40]
+
+
+def test_the_published_hold_is_the_one_that_applies_over_the_day_boundary():
+    day = 86400
+    midnight = Clock().t // day * day + day
+    for wait in (10799, 10800):
+        for before_midnight in (6 * 3600, 3600):
+            clock = Clock()
+            clock.t = midnight - before_midnight
+            sent, _, kept, published, calls = _refused_once(str(wait), clock=clock)
+            # three hours or more close the day (#4468)
+            until = max(kept, midnight) if wait >= 10800 and before_midnight > 12 else kept
+            assert kept - sent == wait + 12 and calls == 1
+            assert published == urf.iso(until), (wait, before_midnight)
+
+
+def test_a_503_with_a_retry_after_is_not_asked_again_earlier():
+    for header in ("3000", _http_date(Clock().t + 3012)):
+        sent, _, kept, _, calls = _refused_once(header, status=503)
+        assert (kept - sent, calls) == (3012, 1), header
