@@ -2185,7 +2185,6 @@ def test_what_an_address_did_comes_before_how_often_it_was_seen(monkeypatch, tmp
     monkeypatch.setenv("APIARY_OWN_IPS", "8.8.1.9")
     out = tmp_path / "candidates.json"
     assert urf.main(["candidates", "--root", str(tmp_path), "--out", str(out)]) == 0
-    assert {"term": {"honeypot.internal_probe": True}} in asked[0][1]["query"]["bool"]["must_not"]
 
     fake, clock = _found_nothing(), Clock()
     monkeypatch.setattr(urf, "http", fake)
@@ -2197,6 +2196,7 @@ def test_what_an_address_did_comes_before_how_often_it_was_seen(monkeypatch, tmp
     assert got[:4] == ["8.8.1.4", "8.8.1.3", "8.8.1.2", "8.8.1.1"]
     # Nobody is left out for being worth little, and never one of ours.
     assert sorted(got) == ["8.8.1.1", "8.8.1.2", "8.8.1.3", "8.8.1.4", "8.8.1.5", "8.8.1.6"]
+    assert {"term": {"honeypot.internal_probe": True}} in asked[0][1]["query"]["bool"]["must_not"]
 
 
 def test_worth_orders_the_same_requests_and_changes_no_answer(monkeypatch, tmp_path):
