@@ -464,10 +464,10 @@ def test_a_body_cut_off_midway_is_retried_and_ends_as_an_oserror(monkeypatch):
 
     monkeypatch.setattr(uks, "_OPENER", _CutOff(uks.FEED_ATTEMPTS))
     try:
-        uks.fetch_abusech("/nonexistent", "urlhaus", "k" * 20)
+        uks.fetch_abusech("/nonexistent", "threatfox", "k" * 20)
         raise AssertionError("expected OSError")
     except OSError as e:
-        assert str(e) == "urlhaus: ConnectionError"
+        assert str(e) == "threatfox: ConnectionError"
 
 
 def test_an_abusech_export_retries_a_502_or_a_stall_but_not_a_403(monkeypatch):

@@ -271,6 +271,148 @@ def http_get_retry(url: str, timeout: int = 120, headers: dict | None = None) ->
     raise AssertionError("unreachable")
 
 
+# APIARY#5466: the URLhaus export (recent.csv, over 60 MB) is delivered slowly
+# and the connection is closed before its end. A download that breaks off is
+# continued from the last byte, and only when the server confirms the same
+# version (a strong ETag, If-Range, 206 for exactly the missing part); anything
+# else is taken from the first byte again. An export that is not complete is
+# never used. URLhaus: "Please do not fetch it more often than every 5
+# minutes", so a start from the first byte waits that long. A continuation the
+# server answers with the whole file is a start too: a new version is read (it
+# is already on its way), the same version means Range is ignored, and both
+# count towards EXPORT_STARTS.
+EXPORT_DEADLINE_S = 45 * 60
+EXPORT_MAX_BYTES = 512 << 20
+EXPORT_STARTS = 3
+EXPORT_START_PAUSE_S = 300
+EXPORT_CONTINUATIONS = 12
+EXPORT_CONTINUE_PAUSE_S = 2
+EXPORT_IDLE = 3  # continuations in a row that add nothing
+_clock = time.monotonic
+
+
+class ExportIncomplete(OSError):
+    """The message is our own text with numbers only: it never carries the URL."""
+
+
+def fetch_export(url: str, name: str, timeout: int = 120) -> bytes:
+    """The whole export at `url`, or an error. Logs the bytes of every request."""
+    body = bytearray()
+    etag, total = "", 0
+    requests = starts = continuations = idle = had = 0
+    deadline = _clock() + EXPORT_DEADLINE_S
+    last_start = None
+    wait, why = 0.0, "no answer"
+    turned = ignored = False  # a continuation was answered with the whole file
+
+    def say(text: str) -> None:
+        print(f"upstream-knowledge-sync: {name} {text}", file=sys.stderr)
+
+    while True:
+        if requests:
+            idle = 0 if len(body) > had else idle + 1
+        resume = bool(etag and 0 < len(body) < total) and idle < EXPORT_IDLE
+        resume = resume and not ignored and not (turned and starts >= EXPORT_STARTS)
+        if resume:
+            if continuations >= EXPORT_CONTINUATIONS:
+                break
+            pause = max(wait, EXPORT_CONTINUE_PAUSE_S)
+        else:
+            if starts >= EXPORT_STARTS:
+                break
+            since = EXPORT_START_PAUSE_S if last_start is None else _clock() - last_start
+            pause = max(wait, EXPORT_START_PAUSE_S - since, 0)
+        if _clock() + pause >= deadline:
+            why += ", time limit reached"
+            break
+        if pause:
+            _sleep(pause)
+        headers = {"User-Agent": USER_AGENT}
+        if resume:
+            continuations += 1
+            headers.update({"Range": f"bytes={len(body)}-", "If-Range": etag})
+        else:
+            starts += 1
+            last_start = _clock()
+            body.clear()
+            etag, total, idle = "", 0, 0
+        requests += 1
+        had, wait, began = len(body), 0.0, _clock()
+        try:
+            req = urllib.request.Request(checked_url(url), headers=headers)
+            with _OPENER.open(req, timeout=timeout) as resp:
+                if resume and resp.status == 206:
+                    span = re.fullmatch(
+                        r"bytes (\d+)-(\d+)/(\d+)", resp.headers.get("Content-Range", "")
+                    )
+                    first, last, size = (int(x) for x in span.groups()) if span else (-1, -1, -1)
+                    if (
+                        (first, size) != (had, total)
+                        or not first <= last < total
+                        or resp.headers.get("ETag") != etag
+                    ):
+                        why = "a continuation was not a part of the same version"
+                        say(f"request {requests}: {why}")
+                        body.clear()
+                        continue
+                elif resp.status == 200:
+                    if resume:
+                        turned, ignored = True, resp.headers.get("ETag", "") == etag
+                        starts += 1
+                        last_start = began
+                    body.clear()
+                    had = 0
+                    length = resp.headers.get("Content-Length", "")
+                    total = int(length) if length.isdigit() else 0
+                    tag = resp.headers.get("ETag", "")
+                    etag = tag if tag.startswith('"') else ""
+                    if not total and not resp.chunked:
+                        raise ExportIncomplete("the export declares no length")
+                    if total > EXPORT_MAX_BYTES:
+                        raise ExportIncomplete(
+                            f"the export of {total} bytes is larger than allowed"
+                        )
+                else:
+                    why, wait = f"HTTP {resp.status}", FEED_RETRY_PAUSE_S
+                    say(f"request {requests}: {why}")
+                    continue
+                while chunk := resp.read1(1 << 16):
+                    body += chunk
+                    if len(body) > EXPORT_MAX_BYTES:
+                        raise ExportIncomplete("the export is larger than allowed")
+                    if _clock() >= deadline:
+                        raise ExportIncomplete(
+                            f"time limit reached after {len(body)} of {total} bytes"
+                        )
+                # read1() ends without an error when the connection closes early.
+                complete = not total or len(body) == total
+                why = "" if complete else "cut off"
+        except urllib.error.HTTPError as e:
+            if e.code == 416:
+                body.clear()
+            elif e.code not in FEED_TRANSIENT_STATUS:
+                raise
+            after = e.headers.get("Retry-After", "") if e.headers else ""
+            wait = int(after) if after.isdigit() else FEED_RETRY_PAUSE_S
+            why, complete = f"HTTP {e.code}", False
+        except ExportIncomplete:
+            raise
+        except (http.client.HTTPException, OSError) as e:
+            why, complete = f"cut off ({type(getattr(e, 'reason', e)).__name__})", False
+            if len(body) == had:
+                wait = FEED_RETRY_PAUSE_S
+        say(
+            f"request {requests} ({'continued' if resume else 'from the start'}): "
+            f"{len(body)} of {total or '?'} bytes after {_clock() - began:.0f} s"
+            + (f", {why}" if why else "")
+        )
+        if complete:
+            return bytes(body)
+    raise ExportIncomplete(
+        f"incomplete after {requests} requests ({why}), {len(body)} of {total or '?'} bytes"
+    )
+
+
 def http_get_to(url: str, root: str, path: str, timeout: int = 3600) -> tuple[str, int]:
     """Streams a large download to `path` (inside `root`); returns (sha256, bytes)."""
     req = urllib.request.Request(checked_url(url), headers={"User-Agent": USER_AGENT})
@@ -533,6 +675,32 @@ def version_dir(root: str, source: str, version: str) -> tuple[str, str]:
     vdir = os.path.join(sdir, safe_name(version))
     os.makedirs(confined(root, vdir), exist_ok=True)
     return sdir, vdir
+
+
+def new_version(root: str, source: str) -> tuple[str, str, str]:
+    """(version, source dir, version dir) for a list that differs from the ones
+    there are: named by the minute, a further one of the same minute with a
+    number behind it, which keeps them in the order of time (#135). The folder is
+    created here and was not there before."""
+    stamp = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
+    sdir = os.path.join(root, "upstream", source)
+    os.makedirs(confined(root, sdir), exist_ok=True)
+    # Behind the highest number of this minute: an older, pruned name is not reused.
+    taken = [
+        int(v[len(stamp) + 1 :] or 0)
+        for v in os.listdir(confined(root, sdir))
+        if v == stamp or v.startswith(stamp + ".")
+    ]
+    number = max(taken, default=-1) + 1
+    while True:
+        version = f"{stamp}.{number:03d}" if number else stamp
+        vdir = os.path.join(sdir, version)
+        try:
+            os.mkdir(confined(root, vdir))
+        except FileExistsError:
+            number += 1
+            continue
+        return version, sdir, vdir
 
 
 def current_version(root: str, source: str) -> str | None:
@@ -991,9 +1159,11 @@ def fetch_abusech(root: str, feed: str, key: str) -> str:
         raise PermissionError("no abuse.ch Auth-Key (see docs/OPERATIONS.md, upstream feeds)")
     url = ABUSECH_EXPORTS[feed].format(key=key)
     try:
-        data = http_get_retry(url, timeout=120)
+        data = fetch_export(url, feed) if feed == "urlhaus" else http_get_retry(url, timeout=120)
     except urllib.error.HTTPError as e:
         raise ValueError(f"{feed}: HTTP {e.code} from the export") from None
+    except ExportIncomplete as e:
+        raise OSError(f"{feed}: {e}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise OSError(f"{feed}: {type(getattr(e, 'reason', e)).__name__}") from None
     if data[:2] == b"PK":
@@ -1002,8 +1172,7 @@ def fetch_abusech(root: str, feed: str, key: str) -> str:
     rows = ABUSECH_PARSERS[feed](data.decode("utf-8", "replace"))
     if not rows:
         raise ValueError(f"{feed}: the export holds no parseable rows")
-    version = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
-    sdir, vdir = version_dir(root, feed, version)
+    version, sdir, vdir = new_version(root, feed)
     entry = write_file(
         root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
     )

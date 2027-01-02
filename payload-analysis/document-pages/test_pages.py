@@ -33,6 +33,7 @@ def place(tmp_path, monkeypatch):
     root.mkdir()
     out.mkdir()
     monkeypatch.setattr(pages, "ROOTS", [root])
+    monkeypatch.setattr(pages, "ANY_NAME_ROOTS", [], raising=False)
     monkeypatch.setattr(pages, "OUT", out)
     return root, out
 
@@ -163,6 +164,78 @@ def test_only_the_newest_documents_are_kept(place, monkeypatch):
         os.utime(root / digest, (1000 - age, 1000 - age))
     pages.one_pass({}, "r")
     assert {p.name[:64] for p in out.iterdir()} == set(digests[:2])
+
+
+@pytest.fixture
+def named(place, tmp_path, monkeypatch):
+    """A folder whose files have names of their own, as Zeek's extracted ones."""
+    folder = tmp_path / "extracted"
+    folder.mkdir()
+    monkeypatch.setattr(pages, "ANY_NAME_ROOTS", [folder], raising=False)
+    return folder
+
+
+def test_a_pdf_with_a_name_of_its_own_is_drawn_under_its_checksum(place, named):
+    _, out = place
+    digest = capture(named, pdf([TEXT]), "FzXyY14Gk7.bin")
+    other = capture(named, b"PK\x03\x04 no document", "Fa9.bin")
+    (named / "link.bin").symlink_to(named / "Fa9.bin")
+    pages.one_pass({}, "r")
+    assert states(out, digest) == ("complete", 1, ["rendered"])
+    assert not list(out.glob(f"{other}*"))
+
+
+def test_a_name_of_its_own_counts_only_in_that_folder(place, named):
+    root, out = place
+    capture(root, pdf([TEXT]), "report.bin")
+    pages.one_pass({}, "r")
+    assert not list(out.iterdir())
+
+
+def test_each_file_is_read_once(place, named, monkeypatch):
+    for name in ("a.bin", "b.bin"):
+        capture(named, b"no document " + name.encode(), name)
+    read = []
+    looked = pages.is_pdf
+    monkeypatch.setattr(pages, "is_pdf", lambda path: read.append(path.name) or looked(path))
+    known = {}
+    pages.one_pass(known, "r")
+    pages.one_pass(known, "r")
+    assert sorted(read) == ["a.bin", "b.bin"]
+
+
+def test_a_full_folder_takes_several_rounds_and_removes_nothing_meanwhile(
+    place, named, monkeypatch
+):
+    _, out = place
+    monkeypatch.setattr(pages, "MAX_NEW_FILES", 2, raising=False)
+    digests = [capture(named, pdf([TEXT + b" " * n]), f"F{n}.bin") for n in range(5)]
+    for age, n in enumerate(range(5)):
+        os.utime(named / f"F{n}.bin", (1000 - age, 1000 - age))
+    known, drawn = {}, []
+    for _ in range(3):
+        pages.one_pass(known, "r")
+        drawn.append(len(list(out.glob("*.json"))))
+    assert drawn == [2, 4, 5]
+    # A restart reads them anew: the pictures stay while files are still unread.
+    pages.one_pass({}, "r")
+    assert {path.name[:64] for path in out.iterdir()} == set(digests)
+
+
+def test_while_files_are_unread_the_limit_on_documents_still_holds(place, named, monkeypatch):
+    root, out = place
+    monkeypatch.setattr(pages, "MAX_DOCUMENTS", 2)
+    old = [capture(root, pdf([TEXT + b" " * n])) for n in range(2)]
+    pages.one_pass({}, "r")
+    for digest in old:
+        (root / digest).unlink()
+    monkeypatch.setattr(pages, "MAX_NEW_FILES", 1, raising=False)
+    for n in range(3):
+        capture(named, pdf([TEXT + b"\n" * (n + 1)]), f"F{n}.bin")
+    known = {}
+    for _ in range(3):
+        pages.one_pass(known, "r")
+        assert len(list(out.glob("*.json"))) <= 2
 
 
 @pytest.mark.parametrize(

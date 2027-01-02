@@ -14,7 +14,15 @@ def test_the_service_reads_captures_and_nothing_else():
     assert writable == ["/tmp", "/pages"]
     roots = service["environment"]["PAGES_PAYLOAD_ROOTS"].split(":")
     mounted = [m["target"] for m in service["volumes"] if m.get("read_only")]
+    roots += service["environment"]["PAGES_ANY_NAME_ROOTS"].split(":")
     assert all(any(root.startswith(target) for target in mounted) for root in roots)
+    # Files that Zeek cuts out of traffic, under names of its own (analysis#140).
+    assert {
+        "type": "bind",
+        "source": "/opt/stacks/apiary/logs/zeek-proxy-extract",
+        "target": "/payloads/zeek",
+        "read_only": True,
+    } in service["volumes"]
     # The backend's state belongs to nobody, the user that draws.
     assert "dashboard-state" not in stack["volumes"]
     assert service["read_only"] and service["cap_drop"] == ["ALL"]
