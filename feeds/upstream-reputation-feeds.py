@@ -115,7 +115,7 @@ POLICIES = (
     "apiary-ioc-sha256-v1",
     "apiary-ioc-ja3-v1",
     "apiary-ioc-certsha1-v1",
-    "apiary-reputation-v1",
+    "apiary-reputation-v2",
 )
 KEEP_VERSIONS = 5
 MAX_DOWNLOAD = 160 << 20
@@ -3473,8 +3473,8 @@ def load(root: str, es, mode: str = "all") -> dict:
         feeds_changed = any(not k.startswith("lookup:") and k != "policies" for k in report)
         lookups_changed = any(k.startswith("lookup:") and v.get("rows") for k, v in report.items())
         for policy in POLICIES:
-            if (policy == "apiary-reputation-v1" and not lookups_changed) or (
-                policy != "apiary-reputation-v1" and not feeds_changed
+            if (policy == "apiary-reputation-v2" and not lookups_changed) or (
+                policy != "apiary-reputation-v2" and not feeds_changed
             ):
                 continue
             try:
