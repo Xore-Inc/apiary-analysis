@@ -1756,9 +1756,13 @@ def test_the_listed_networks_load_as_rows_of_their_own_kind(monkeypatch):
 
 
 def _drop_lists(monkeypatch, *counts):
-    """The three files of spamhaus-drop with so many rows each."""
+    """The three files of spamhaus-drop with so many rows each, or with exactly
+    the rows of a range."""
     nets = [
-        [{"cidr": f"{8 + f}.{n // 200}.{n % 200}.0/24", "sblid": "SBL1"} for n in range(count)]
+        [
+            {"cidr": f"{8 + f}.{n // 200}.{n % 200}.0/24", "sblid": "SBL1"}
+            for n in (range(count) if isinstance(count, int) else count)
+        ]
         for f, count in enumerate(counts)
     ]
     bodies = {
@@ -1786,7 +1790,7 @@ def test_a_list_that_is_suddenly_short_takes_nothing_off(monkeypatch, tmp_path, 
     monkeypatch.setattr(urf.time, "time", lambda: clock[0])
     _drop_lists(monkeypatch, *short)
     for _ in range(2):
-        with pytest.raises(ValueError, match="refused unless a later answer is as short"):
+        with pytest.raises(ValueError, match="refused unless a later answer lacks the same"):
             fetch()
     assert K.current_version(root, "spamhaus-drop") == first
     # The whole list is back: nothing is remembered.
@@ -1806,6 +1810,64 @@ def test_a_list_may_lose_some_rows_at_once(monkeypatch, tmp_path):
     urf.fetch_feed(str(tmp_path), "spamhaus-drop", frozenset(), "")
     _drop_lists(monkeypatch, 150, 50, 30)
     assert not urf.fetch_feed(str(tmp_path), "spamhaus-drop", frozenset(), "").endswith(")")
+
+
+def _drop_over_time(monkeypatch, tmp_path):
+    """A first version, and a way to give the next answer half a day later."""
+    root = str(tmp_path)
+    clock = [urf.parse_ts("2026-12-01T00:00:00Z")]
+    monkeypatch.setattr(urf.time, "time", lambda: clock[0])
+    monkeypatch.setattr(urf, "now_s", lambda: urf.iso(clock[0]))
+
+    def answer(*counts) -> bool:
+        """Whether the answer became the list."""
+        _drop_lists(monkeypatch, *counts)
+        clock[0] += urf.SHRINK_AGAIN_S
+        try:
+            return not urf.fetch_feed(root, "spamhaus-drop", frozenset(), "").endswith(")")
+        except ValueError:
+            return False
+
+    assert answer(180, 60, 40)
+    return answer
+
+
+def test_a_second_different_loss_is_not_confirmed_by_the_first(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    assert not answer(180, 30, 40)
+    assert not answer(180, 60, 20), "another file is short"
+    assert answer(180, 60, 20)
+
+
+def test_as_many_rows_but_others_are_missing(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    assert not answer(range(80, 180), 60, 40)
+    assert not answer(range(100), 60, 40), "the other half is gone"
+    assert answer(range(100), 60, 40)
+
+
+def test_the_same_loss_with_a_few_changed_rows_is_confirmed(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    assert not answer(range(100), 60, 40)
+    assert answer(range(2, 104), 60, 40)
+
+
+def test_a_loss_against_another_version_starts_anew(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    assert not answer(100, 60, 40)
+    assert answer(180, 60, 45)
+    assert not answer(100, 60, 45)
+    assert answer(100, 60, 45)
+
+
+def test_without_the_old_file_the_counts_must_be_equal(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    cur = K.current_version(str(tmp_path), "spamhaus-drop")
+    for raw in (tmp_path / "upstream" / "spamhaus-drop" / cur).glob("raw-*"):
+        raw.unlink()
+    assert not answer(180, 60, 10)
+    assert not answer(180, 60, 11)
+    assert answer(180, 60, 11)
 
 
 def test_only_a_real_network_number_becomes_a_row():

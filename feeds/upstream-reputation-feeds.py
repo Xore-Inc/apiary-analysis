@@ -104,10 +104,13 @@ MAINTAINED = ("spamhaus-drop", "spamhaus-asndrop", "tor-exit")
 ENDED_INDEX = "apiary-knowledge-ioc-ended-v1"
 ENDED_KEEP_DAYS = 90
 # A maintained list that loses more than this share at once is not believed
-# until it is as short again this much later: every row it lost would read as
-# taken off by its publisher.
+# until the same entries are missing again this much later: every row it lost
+# would read as taken off by its publisher.
 SHRINK_SHARE = 1 / 3
 SHRINK_AGAIN_S = 12 * 3600
+# "The same entries": the two losses differ in at most this share of all they
+# name. A list that changes by the hour is never twice exactly alike.
+SHRINK_CHANGED = 1 / 10
 SHRUNK_FILE = "shrunk.json"
 REP_INDEX = "apiary-knowledge-reputation-v1"
 META_INDEX = K.META_INDEX
@@ -1240,35 +1243,79 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
     return dedupe(rows), [manifest_entry, events_entry], digest
 
 
-def shrunk(root: str, source: str, cur: str, prev: dict, rows: list[dict], files: list) -> str:
-    """How much of the version in use an answer has lost, when that is more than
-    a list loses at once; empty when all is well."""
+def _entries(rows: list[dict]) -> set[str]:
+    return {f"{r['type']} {r['value']}" for r in rows}
+
+
+def shrunk(
+    root: str,
+    source: str,
+    cur: str,
+    prev: dict,
+    rows: list[dict],
+    files: list,
+    per_file: list[list[dict]],
+) -> dict[str, dict]:
+    """What an answer has lost of the version in use, when that is more than a
+    list loses at once: for the whole list ("") and for each file, the rows
+    before and now and the entries that are gone (None where the old file is not
+    kept). Empty when all is well."""
+    vdir = os.path.join(root, "upstream", source, cur)
     try:
-        known = K.read_json(root, os.path.join(root, "upstream", source, cur, "iocs.json"))
+        known = K.read_json(root, os.path.join(vdir, "iocs.json"))
     except (OSError, ValueError):
-        return ""
-    before, now = ({(r["type"], r["value"]) for r in some} for some in (known, rows))
-    lost = len(before - now)
-    if lost > len(before) * SHRINK_SHARE:
-        return f"{lost} of {len(before)} rows are gone"
+        return {}
+    lost: dict[str, dict] = {}
+    before, now = _entries(known), _entries(rows)
+    gone = before - now
+    if len(gone) > len(before) * SHRINK_SHARE:
+        lost[""] = {"was": len(before), "now": len(before) - len(gone), "gone": sorted(gone)}
     had = {f["name"]: f.get("rows") or 0 for f in prev.get("files", [])}
-    for f in files:
-        was = had.get(f["name"], 0)
-        if was - f.get("rows", 0) > was * SHRINK_SHARE:
-            return f"{f['name']} has {f.get('rows', 0)} rows, it had {was}"
-    return ""
+    for i, f in enumerate(files[: len(per_file)]):
+        was, name = had.get(f["name"], 0), f["name"]
+        if was - f["rows"] <= was * SHRINK_SHARE:
+            continue
+        try:
+            with K.confined_open(root, os.path.join(vdir, "raw-" + K.safe_name(name)), "rb") as fh:
+                old = parse_spamhaus(fh.read().decode("utf-8", "replace"))
+            gone = sorted(_entries(old) - _entries(per_file[i]))
+        except OSError:
+            gone = None
+        lost[name] = {"was": was, "now": f["rows"], "gone": gone}
+    return lost
 
 
-def refuse_shrunk(root: str, source: str, why: str) -> None:
-    """Refuses such an answer, until one a good while later is as short."""
+def same_loss(first: dict, now: dict) -> bool:
+    if first.get("gone") is None or now["gone"] is None:
+        return (first.get("was"), first.get("now")) == (now["was"], now["now"])
+    a, b = set(first["gone"]), set(now["gone"])
+    return len(a ^ b) <= len(a | b) * SHRINK_CHANGED
+
+
+def refuse_shrunk(root: str, source: str, cur: str, lost: dict[str, dict]) -> None:
+    """Refuses an answer that lost so much, until one a good while later has
+    lost the same of the same version. Any other loss starts the wait anew."""
     path = os.path.join(root, "upstream", source, SHRUNK_FILE)
     there = os.path.exists(K.confined(root, path))
-    if why:
-        first = parse_ts(str(read_json_file(K.confined(root, path)).get("at", ""))) if there else 0
-        if not first or time.time() - first < SHRINK_AGAIN_S:
-            if not first:
-                K.write_file(root, path, json.dumps({"at": now_s(), "why": why}).encode())
-            raise ValueError(f"{why}: refused unless a later answer is as short")
+    if lost:
+        held = read_json_file(K.confined(root, path)) if there else {}
+        scopes = held.get("lost") or {}
+        first = parse_ts(str(held.get("at", "")))
+        same = (
+            bool(first)
+            and held.get("version") == cur
+            and scopes.keys() == lost.keys()
+            and all(same_loss(scopes[k], lost[k]) for k in lost)
+        )
+        if not same or time.time() - first < SHRINK_AGAIN_S:
+            why = "; ".join(
+                f"{name or 'the list'} has {x['now']} rows, it had {x['was']}"
+                for name, x in lost.items()
+            )
+            if not same:
+                note = {"at": now_s(), "version": cur, "lost": lost}
+                K.write_file(root, path, json.dumps(note).encode())
+            raise ValueError(f"{why}: refused unless a later answer lacks the same entries")
     if there:
         os.unlink(K.confined(root, path))
 
@@ -1346,9 +1393,8 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             prev = {}
         unchanged = prev.get("content_sha256") == content_hash
         if source in MAINTAINED:
-            refuse_shrunk(
-                root, source, "" if unchanged else shrunk(root, source, cur, prev, rows, files)
-            )
+            lost = {} if unchanged else shrunk(root, source, cur, prev, rows, files, per_file)
+            refuse_shrunk(root, source, cur, lost)
         if unchanged:
             return cur + " (unchanged)"
     version = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
