@@ -4,11 +4,13 @@ domains; cache, budget, backoff, rejected keys) and key handling."""
 
 from __future__ import annotations
 
+import email.utils
 import http.client
 import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -1755,9 +1757,13 @@ def test_the_listed_networks_load_as_rows_of_their_own_kind(monkeypatch):
 
 
 def _drop_lists(monkeypatch, *counts):
-    """The three files of spamhaus-drop with so many rows each."""
+    """The three files of spamhaus-drop with so many rows each, or with exactly
+    the rows of a range."""
     nets = [
-        [{"cidr": f"{8 + f}.{n // 200}.{n % 200}.0/24", "sblid": "SBL1"} for n in range(count)]
+        [
+            {"cidr": f"{8 + f}.{n // 200}.{n % 200}.0/24", "sblid": "SBL1"}
+            for n in (range(count) if isinstance(count, int) else count)
+        ]
         for f, count in enumerate(counts)
     ]
     bodies = {
@@ -1765,6 +1771,34 @@ def _drop_lists(monkeypatch, *counts):
         for url, rows in zip(urf.FEEDS["spamhaus-drop"]["urls"], nets, strict=True)
     }
     monkeypatch.setattr(urf, "http_feed", lambda url, **k: urf.Resp(200, {}, bodies[url]))
+
+
+def test_a_second_list_of_the_same_minute_withdraws_what_the_first_alone_held(monkeypatch):
+    """analysis#135, as far as the load: with one version name for both, the
+    rows of the first list stayed behind as active."""
+    monkeypatch.setattr(urf.time, "time", lambda: urf.parse_ts("2026-12-01T00:00:00Z"))
+    with tempfile.TemporaryDirectory() as d:
+        loads = []
+        # one entry of the first file is replaced
+        for first_file in (range(180), range(1, 181)):
+            _drop_lists(monkeypatch, first_file, 60, 40)
+            version = urf.fetch_feed(d, "spamhaus-drop", frozenset(), "")
+            es = LoadEs()
+            urf.load(d, es, "feeds")
+            held = {
+                doc["network"]
+                for doc in es.docs
+                if doc.get("source") == "spamhaus-drop" and "network" in doc
+            }
+            loads.append((version, es, held))
+        (first, _, before), (second, es, after) = loads
+        assert first != second
+        assert (len(before - after), len(after - before)) == (1, 1)
+        assert {doc["ioc_version"] for doc in es.docs if "ioc_version" in doc} == {second}
+        # everything of another version is copied as ended, then removed
+        gone = next(body for path, body in es.calls if path == "/_reindex")["source"]["query"]
+        assert gone["bool"]["must_not"] == [{"term": {"ioc_version": second}}]
+        assert urf.fetch_feed(d, "spamhaus-drop", frozenset(), "") == second + " (unchanged)"
 
 
 @pytest.mark.parametrize(
@@ -1785,7 +1819,7 @@ def test_a_list_that_is_suddenly_short_takes_nothing_off(monkeypatch, tmp_path, 
     monkeypatch.setattr(urf.time, "time", lambda: clock[0])
     _drop_lists(monkeypatch, *short)
     for _ in range(2):
-        with pytest.raises(ValueError, match="refused unless a later answer is as short"):
+        with pytest.raises(ValueError, match="refused unless a later answer lacks the same"):
             fetch()
     assert K.current_version(root, "spamhaus-drop") == first
     # The whole list is back: nothing is remembered.
@@ -1807,8 +1841,273 @@ def test_a_list_may_lose_some_rows_at_once(monkeypatch, tmp_path):
     assert not urf.fetch_feed(str(tmp_path), "spamhaus-drop", frozenset(), "").endswith(")")
 
 
+def _drop_over_time(monkeypatch, tmp_path):
+    """A first version, and a way to give the next answer half a day later."""
+    root = str(tmp_path)
+    clock = [urf.parse_ts("2026-12-01T00:00:00Z")]
+    monkeypatch.setattr(urf.time, "time", lambda: clock[0])
+    monkeypatch.setattr(urf, "now_s", lambda: urf.iso(clock[0]))
+
+    def answer(*counts) -> bool:
+        """Whether the answer became the list."""
+        _drop_lists(monkeypatch, *counts)
+        clock[0] += urf.SHRINK_AGAIN_S
+        try:
+            return not urf.fetch_feed(root, "spamhaus-drop", frozenset(), "").endswith(")")
+        except ValueError:
+            return False
+
+    assert answer(180, 60, 40)
+    return answer
+
+
+def test_a_second_different_loss_is_not_confirmed_by_the_first(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    assert not answer(180, 30, 40)
+    assert not answer(180, 60, 20), "another file is short"
+    assert answer(180, 60, 20)
+
+
+def test_as_many_rows_but_others_are_missing(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    assert not answer(range(80, 180), 60, 40)
+    assert not answer(range(100), 60, 40), "the other half is gone"
+    assert answer(range(100), 60, 40)
+
+
+def test_the_same_loss_with_a_few_changed_rows_is_confirmed(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    assert not answer(range(100), 60, 40)
+    assert answer(range(2, 104), 60, 40)
+
+
+def test_a_loss_against_another_version_starts_anew(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    assert not answer(100, 60, 40)
+    assert answer(180, 60, 45)
+    assert not answer(100, 60, 45)
+    assert answer(100, 60, 45)
+
+
+def test_without_the_old_file_the_counts_must_be_equal(monkeypatch, tmp_path):
+    answer = _drop_over_time(monkeypatch, tmp_path)
+    cur = K.current_version(str(tmp_path), "spamhaus-drop")
+    for raw in (tmp_path / "upstream" / "spamhaus-drop" / cur).glob("raw-*"):
+        raw.unlink()
+    assert not answer(180, 60, 10)
+    assert not answer(180, 60, 11)
+    assert answer(180, 60, 11)
+
+
 def test_only_a_real_network_number_becomes_a_row():
     lines = [{"asn": n} for n in (-7, 0, 1 << 32, 10**30, True, "64500")]
     lines += [{"asn": (1 << 32) - 1, "rir": {"a": 1}, "cc": "NL"}, {"asn": 64500, "cc": "x" * 21}]
     rows = urf.parse_asndrop("\n".join(json.dumps(line) for line in lines))
     assert [(r["value"], r["tags"]) for r in rows] == [("4294967295", ["NL"]), ("64500", [])]
+
+
+# -- analysis#87: Retry-After -----------------------------------------------
+
+
+def _refused_once(header: str, status: int = 429, clock: Clock | None = None):
+    """One crowdsec lookup sent at T and answered 12 s later with `header`.
+    Returns (T, the clock, the hold kept, the published hold, the calls)."""
+    clock = clock or Clock()
+    sent = clock.t
+    saved = dict(urf.PROVIDERS["crowdsec"])
+    urf.PROVIDERS["crowdsec"].update(limit=1000, day_cap=None, interval=0.0)
+
+    def script(url, n):
+        clock.t += 12
+        return status, {"message": "slow"}, {"retry-after": header}
+
+    fake = Fake(script)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            kd = keydir(d, **{"crowdsec-api-key": "CROWD-KEY-0001"})
+            root = os.path.join(d, "k")
+            os.makedirs(root)
+            cands = [{"type": "ip", "value": "8.8.4.4", "priority": 1}]
+            run_pass(root, kd, cands, fake, clock, only={"crowdsec"}, max_seconds=5)
+            published = json.loads(Path(root, "status", "crowdsec.json").read_text())["quota"]
+            db = urf.open_db(root)
+            kept = urf.get_state(db, "crowdsec")["backoff_until"]
+            db.close()
+            # a restart before the time is up asks nothing
+            if kept - clock.t > 2:
+                clock.t = kept - 1
+                run_pass(root, kd, cands, fake, clock, only={"crowdsec"}, max_seconds=0.5)
+    finally:
+        urf.PROVIDERS["crowdsec"].update(saved)
+    return sent, clock, kept, published["backoff_until"], len(fake.calls)
+
+
+def _http_date(ts: float) -> str:
+    return email.utils.formatdate(ts, usegmt=True)
+
+
+def test_a_retry_after_in_seconds_or_as_a_date_counts_from_the_answer():
+    start = Clock().t
+    for header in ("90", _http_date(start + 102)):
+        sent, _, kept, published, calls = _refused_once(header)
+        assert (kept - sent, calls) == (102, 1), header
+        assert published == urf.iso(sent + 102)
+    # the older forms of a date, both read as GMT
+    at = urf.dt.datetime.fromtimestamp(start + 3000, urf.dt.UTC)
+    for header in (at.strftime("%A, %d-%b-%y %H:%M:%S GMT"), at.strftime("%a %b %e %H:%M:%S %Y")):
+        sent, _, kept, _, _ = _refused_once(header)
+        assert kept - sent == 3000, header
+
+
+def test_a_useless_retry_after_gets_a_bounded_wait_and_an_absurd_one_a_limited_hold():
+    start = Clock().t
+    for header in ("", "soon", "0", "-5", "²", _http_date(start - 3600)):
+        sent, _, kept, _, _ = _refused_once(header)
+        assert 0 < kept - sent <= 6 * 3600, header
+    for header in ("9999999999", "Fri, 31 Dec 9999 23:59:59 GMT", "1" * 5000):
+        sent, _, kept, _, _ = _refused_once(header)
+        assert kept - sent <= urf.RETRY_AFTER_MAX_S + 12, header[:40]
+
+
+def test_the_published_hold_is_the_one_that_applies_over_the_day_boundary():
+    day = 86400
+    midnight = Clock().t // day * day + day
+    for wait in (10799, 10800):
+        for before_midnight in (6 * 3600, 3600):
+            clock = Clock()
+            clock.t = midnight - before_midnight
+            sent, _, kept, published, calls = _refused_once(str(wait), clock=clock)
+            # three hours or more close the day (#4468)
+            until = max(kept, midnight) if wait >= 10800 and before_midnight > 12 else kept
+            assert kept - sent == wait + 12 and calls == 1
+            assert published == urf.iso(until), (wait, before_midnight)
+
+
+def test_a_503_with_a_retry_after_is_not_asked_again_earlier():
+    for header in ("3000", _http_date(Clock().t + 3012)):
+        sent, _, kept, _, calls = _refused_once(header, status=503)
+        assert (kept - sent, calls) == (3012, 1), header
+
+
+def test_one_providers_retry_after_holds_no_other_provider_back():
+    clock = Clock()
+
+    def script(url, n):
+        if "crowdsec" in url:
+            return 429, {"message": "slow"}, {"retry-after": "3000"}
+        return 404, {}, {}
+
+    fake = Fake(script)
+    with tempfile.TemporaryDirectory() as d:
+        kd = keydir(d, **{"crowdsec-api-key": "CROWD-KEY-0001"})
+        both = {"crowdsec", "internetdb"}
+        for ip in ("8.8.4.4", "8.8.8.8"):
+            cands = [{"type": "ip", "value": ip, "priority": 1}]
+            run_pass(d, kd, cands, fake, clock, only=both, max_seconds=30)
+            clock.t += 600
+        asked = [url for url, _, _ in fake.calls]
+        assert sum("crowdsec" in url for url in asked) == 1
+        assert sum("internetdb" in url for url in asked) == 2
+
+
+# -- analysis#128: when look-ups go on -------------------------------------------
+
+DAY = 86400
+
+
+def _said(tmp_path, ts: float, spent: dict[int, int], limit: int = 10, window: str = "week"):
+    """greynoise's row at `ts` after three refusals, with so many look-ups spent
+    so many days ago; the last error of the row."""
+    saved = dict(urf.PROVIDERS["greynoise"])
+    urf.PROVIDERS["greynoise"].update(limit=limit, window=window, day_cap=None, interval=0.0)
+    try:
+        root = str(tmp_path)
+        db = urf.open_db(root)
+        for ago, n in spent.items():
+            db.execute(
+                "INSERT INTO usage(source, day, n) VALUES('greynoise', ?, ?)",
+                (urf.day_of(ts - ago * DAY), n),
+            )
+        urf.set_state(db, "greynoise", fails=3, exhausted_day=urf.day_of(ts), last_ok=ts)
+        urf.finish_pass(root, db, {}, {}, ts)
+        db.commit()
+        db.close()
+        return json.loads((tmp_path / "status" / "greynoise.json").read_text())["last_error"]
+    finally:
+        urf.PROVIDERS["greynoise"].update(saved)
+
+
+@pytest.mark.parametrize(
+    "spent,limit,days",
+    [
+        ({0: 10}, 10, 7),
+        ({6: 4, 0: 6}, 10, 1),
+        ({1: 4, 0: 6}, 10, 6),
+        ({5: 3, 4: 3, 0: 4}, 5, 3),
+    ],
+)
+def test_the_weekly_allowance_names_the_day_enough_has_dropped_out(tmp_path, spent, limit, days):
+    ts = Clock().t
+    assert _said(tmp_path, ts, spent, limit).endswith(
+        f"lookups resume {urf.day_of(ts + days * DAY)}"
+    )
+
+
+def test_the_day_and_month_allowances_end_where_they_did(tmp_path):
+    december = urf.parse_ts("2026-12-30T12:00:00Z")
+    (tmp_path / "m").mkdir()
+    assert _said(tmp_path / "m", december, {0: 10}, window="month").endswith("resume 2027-01-01")
+    (tmp_path / "d").mkdir()
+    assert _said(tmp_path / "d", december, {0: 10}, window="day").endswith("resume 2026-12-31")
+
+
+def test_a_refusal_with_allowance_left_names_no_date(tmp_path):
+    said = _said(tmp_path, Clock().t, {0: 3})
+    assert "refused" in said and "not known" in said and "resume" not in said
+    assert not re.search(r"\d{4}-\d\d-\d\d", said)
+
+
+def test_the_named_day_is_the_day_the_first_lookup_goes_out(tmp_path):
+    clock = Clock()
+    said = _said(tmp_path, clock.t, {4: 10})
+    named = urf.parse_ts(said.rsplit(" ", 1)[1] + "T00:00:00Z")
+    kd = keydir(str(tmp_path), **{"greynoise-api-key": "GREY-KEY-0001"})
+    saved = dict(urf.PROVIDERS["greynoise"])
+    urf.PROVIDERS["greynoise"].update(limit=10, day_cap=None, interval=0.0)
+    fake = Fake(lambda url, n: (404, {"message": "not observed"}, {}))
+    cands = [{"type": "ip", "value": "8.8.4.4", "priority": 1}]
+    try:
+        clock.t = named - 60
+        run_pass(str(tmp_path), kd, cands, fake, clock, only={"greynoise"}, max_seconds=5)
+        assert not [c for c in fake.calls if "8.8.4.4" in c[0]]
+        clock.t = named + 60
+        run_pass(str(tmp_path), kd, cands, fake, clock, only={"greynoise"}, max_seconds=5)
+        assert [c for c in fake.calls if "8.8.4.4" in c[0]]
+    finally:
+        urf.PROVIDERS["greynoise"].update(saved)
+
+
+# -- analysis#136: a partial pass leaves the other providers' status alone ------
+
+
+def test_a_pass_for_one_provider_writes_no_other_providers_status():
+    clock = Clock()
+    cands = [{"type": "ip", "value": "8.8.4.4", "priority": 5}]
+    fake = Fake(lambda url, n: (404, {}, {}))
+    with tempfile.TemporaryDirectory() as d:
+        kd = keydir(d)
+        run_pass(d, kd, cands, fake, clock)
+        sdir = Path(d) / "status"
+        before = {p.name: p.read_bytes() for p in sdir.glob("*.json")}
+        assert {f"{name}.json" for name in urf.PROVIDERS} <= set(before)
+        clock.t += 3600
+        # greynoise has no key here and was asked for: it is still reported
+        report = run_pass(d, kd, cands, fake, clock, only={"internetdb", "greynoise"})
+        assert report["providers"]["greynoise"] == "disabled"
+        after = {p.name: p.read_bytes() for p in sdir.glob("*.json")}
+        changed = {name for name in before if after[name] != before[name]}
+        assert changed == {"internetdb.json", "greynoise.json"}
+        clock.t += 3600
+        run_pass(d, kd, cands, fake, clock)
+        renewed = {p.name: p.read_bytes() for p in sdir.glob("*.json")}
+        assert all(renewed[f"{name}.json"] != after[f"{name}.json"] for name in urf.PROVIDERS)

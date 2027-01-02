@@ -61,6 +61,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import email.utils
 import hashlib
 import importlib.util
 import ipaddress
@@ -103,10 +104,13 @@ MAINTAINED = ("spamhaus-drop", "spamhaus-asndrop", "tor-exit")
 ENDED_INDEX = "apiary-knowledge-ioc-ended-v1"
 ENDED_KEEP_DAYS = 90
 # A maintained list that loses more than this share at once is not believed
-# until it is as short again this much later: every row it lost would read as
-# taken off by its publisher.
+# until the same entries are missing again this much later: every row it lost
+# would read as taken off by its publisher.
 SHRINK_SHARE = 1 / 3
 SHRINK_AGAIN_S = 12 * 3600
+# "The same entries": the two losses differ in at most this share of all they
+# name. A list that changes by the hour is never twice exactly alike.
+SHRINK_CHANGED = 1 / 10
 SHRUNK_FILE = "shrunk.json"
 REP_INDEX = "apiary-knowledge-reputation-v1"
 META_INDEX = K.META_INDEX
@@ -115,7 +119,7 @@ POLICIES = (
     "apiary-ioc-sha256-v1",
     "apiary-ioc-ja3-v1",
     "apiary-ioc-certsha1-v1",
-    "apiary-reputation-v1",
+    "apiary-reputation-v2",
 )
 KEEP_VERSIONS = 5
 MAX_DOWNLOAD = 160 << 20
@@ -320,6 +324,9 @@ MISP_BUDGET_S = 600
 # An event with more indicators than this is a bulk list (one CIRCL event holds
 # 270k domains), not an incident: it is recorded as skipped, not loaded.
 MISP_MAX_EVENT_ROWS = 20000
+# Part of the digest of a MISP list: a changed reading of the same events (which
+# attributes count, how a value is kept) is a new list.
+MISP_PARSER_REVISION = 2
 
 LOOKUP_HOSTS = {
     "api.abuseipdb.com",
@@ -936,20 +943,29 @@ def parse_sslbl(ja3: str, certs: str, ips: str) -> list[dict]:
     return rows
 
 
-def parse_openphish(text: str) -> list[dict]:
+# The longest address the backend asks about (reputation.rs URL_MAX), in bytes. A
+# longer one is left out and counted: a cut one would be an address no source
+# named, and two that begin alike would be one (#126).
+URL_BYTES = 2048
+
+
+def parse_openphish(text: str, left_out: dict[str, int] | None = None) -> list[dict]:
     rows, seen = [], set()
     for line in _clean_lines(text):
         if not line.startswith(("http://", "https://")):
             continue
-        rows.append(
-            {
-                "type": "url",
-                "value": line[:2000],
-                "threat": "phishing",
-                "tags": ["phishing"],
-                "reference": "https://openphish.com/",
-            }
-        )
+        if len(line.encode()) <= URL_BYTES:
+            rows.append(
+                {
+                    "type": "url",
+                    "value": line,
+                    "threat": "phishing",
+                    "tags": ["phishing"],
+                    "reference": "https://openphish.com/",
+                }
+            )
+        elif left_out is not None:
+            left_out["url_too_long"] = left_out.get("url_too_long", 0) + 1
         host = (urllib.parse.urlsplit(line).hostname or "").lower()
         if host and host not in seen and DOMAIN.match(host):
             seen.add(host)
@@ -980,9 +996,42 @@ MISP_TYPES = {
 }
 
 
-def misp_rows(event: dict, base: str) -> list[dict]:
+def misp_flag(value) -> bool | None:
+    """A MISP boolean in the forms feeds write it (true, 1, "1", "false"). Absent
+    is not set; anything else is None and the attribute is left out (#86)."""
+    if value is None:
+        return False
+    if isinstance(value, int):
+        return bool(value) if value in (0, 1) else None
+    if isinstance(value, str) and value.lower() in ("0", "1", "true", "false"):
+        return value.lower() in ("1", "true")
+    return None
+
+
+def _dicts(value) -> list[dict]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
+        raise ValueError("not a list of objects")
+    return value
+
+
+def misp_attributes(e: dict):
+    """(attribute, deleted) of an event and of its objects: what a deleted event
+    or object holds is deleted with it (#86)."""
+    gone = misp_flag(e.get("deleted"))
+    for a in _dicts(e.get("Attribute")):
+        yield a, (gone, misp_flag(a.get("deleted")))
+    for o in _dicts(e.get("Object")):
+        removed = misp_flag(o.get("deleted"))
+        for a in _dicts(o.get("Attribute")):
+            yield a, (gone, removed, misp_flag(a.get("deleted")))
+
+
+def misp_rows(event: dict, base: str, left_out: dict[str, int] | None = None) -> list[dict]:
     """Detection-worthy (to_ids) indicators of one MISP event, each linked to the
-    event as its "pulse": id, title, author, link."""
+    event as its "pulse": id, title, author, link. `left_out` counts by reason
+    the attributes that give none."""
     e = event.get("Event", event)
     uuid, info = e.get("uuid", ""), (e.get("info") or "")[:300]
     orgc = ((e.get("Orgc") or {}).get("name") or "")[:120]
@@ -991,16 +1040,29 @@ def misp_rows(event: dict, base: str) -> list[dict]:
         for t in (e.get("Tag") or [])
         if t.get("name") and not t["name"].startswith("tlp:")
     ][:8]
-    attrs = list(e.get("Attribute") or [])
-    for o in e.get("Object") or []:
-        attrs.extend(o.get("Attribute") or [])
+    left_out = {} if left_out is None else left_out
+
+    def leave(why: str) -> None:
+        left_out[why] = left_out.get(why, 0) + 1
+
     rows = []
-    for a in attrs:
+    for a, deleted in misp_attributes(e):
         t = MISP_TYPES.get(a.get("type", ""))
-        if not t or not a.get("to_ids") or a.get("deleted"):
+        to_ids = misp_flag(a.get("to_ids"))
+        if True in deleted:
+            leave("deleted")
+            continue
+        if None in deleted or to_ids is None:
+            leave("malformed_flag")
+            continue
+        if not t:
+            leave("unsupported")
+            continue
+        if not to_ids:
+            leave("context" if "to_ids" in a else "no_detection_flag")
             continue
         value = str(a.get("value", "")).strip()
-        if "|" in value:
+        if "|" in a.get("type", ""):
             value = value.split("|")[0]
         value = value.lower() if t in ("domain", "sha256", "ja3", "cert_sha1") else value
         common = {
@@ -1020,7 +1082,10 @@ def misp_rows(event: dict, base: str) -> list[dict]:
         elif t == "sha256" and SHA256.match(value):
             row = {"type": "sha256", "value": value, **common}
         elif t == "url" and value.startswith(("http://", "https://")):
-            row = {"type": "url", "value": value[:2000], **common}
+            if len(value.encode()) > URL_BYTES:
+                leave("url_too_long")
+                continue
+            row = {"type": "url", "value": value, **common}
         elif t == "ja3" and re.fullmatch(r"[0-9a-f]{32}", value):
             row = {"type": "ja3", "value": value, **common}
         elif t == "cert_sha1" and re.fullmatch(r"[0-9a-f]{40}", value):
@@ -1029,7 +1094,23 @@ def misp_rows(event: dict, base: str) -> list[dict]:
             row = None
         if row:
             rows.append(row)
+        else:
+            leave("invalid_value")
     return rows
+
+
+def read_misp_event(data: bytes, uuid: str, ts: int, base: str):
+    """(rows, left out by reason) of one event file, or None when it is not the
+    event the manifest names, is older than it says, or cannot be read."""
+    try:
+        doc = json.loads(data)
+        e = doc.get("Event", doc)
+        if str(e.get("uuid", "")).lower() != uuid.lower() or int(e.get("timestamp") or ts) < ts:
+            return None
+        left_out: dict[str, int] = {}
+        return misp_rows(e, base, left_out), left_out
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 def dedupe(rows: list[dict]) -> list[dict]:
@@ -1067,7 +1148,12 @@ def abusech_headers(path: str) -> dict:
 def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict], str]:
     """The MISP feed's manifest and its recent events. Event files are cached under
     upstream/<source>/_events (by uuid and timestamp) so a daily run downloads only
-    what changed."""
+    what changed.
+
+    A refresh that could not read every event the manifest names is no version
+    (#88): the one in use stays with its age, what was read stays cached for the
+    next run, and an event counts as withdrawn only when a complete manifest no
+    longer names it."""
     base = d["misp"]
     mresp = http_feed(base + "manifest.json", timeout=300)
     if mresp.status != 200:
@@ -1084,48 +1170,58 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
     )[:MISP_MAX_EVENTS]
     cache = os.path.join(root, "upstream", source, "_events")
     os.makedirs(K.confined(root, cache), exist_ok=True)
-    rows, files, fetched, skipped, oversized = [], [], 0, 0, []
+    rows, files, fetched, oversized = [], [], 0, []
+    missed = {"not downloaded in time": 0, "download failed": 0, "invalid": 0}
+    left_out: dict[str, int] = {}
     started = time.time()
     for ts, uuid in recent:
         K.safe_name(uuid)
         path = os.path.join(cache, f"{uuid}.{ts}.json")
+        data, read = b"", None
         if os.path.exists(K.confined(root, path)):
             with K.confined_open(root, path, "rb") as fh:
                 data = fh.read()
-        else:
+            read = read_misp_event(data, uuid, ts, base)
+        if read is None:
             if time.time() - started > MISP_BUDGET_S:
-                skipped += 1
+                missed["not downloaded in time"] += 1
                 continue
             try:
                 r = http(f"{base}{uuid}.json", timeout=45)
             except OSError:
-                skipped += 1
-                continue
-            if r.status != 200:
-                skipped += 1
+                r = None
+            if r is None or r.status != 200:
+                missed["download failed"] += 1
                 continue
             data = r.body
+            read = read_misp_event(data, uuid, ts, base)
+            if read is None:
+                missed["invalid"] += 1
+                continue
             with K.confined_open(root, path, "wb") as f:
                 f.write(data)
             fetched += 1
-            for old in os.listdir(K.confined(root, cache)):
-                if old.startswith(uuid + ".") and old != os.path.basename(path):
-                    os.unlink(K.confined(root, os.path.join(cache, old)))
-        try:
-            event_rows = misp_rows(json.loads(data), base)
-        except ValueError:
-            continue
+        event_rows, event_left_out = read
+        for why, n in event_left_out.items():
+            left_out[why] = left_out.get(why, 0) + n
         files.append((uuid, ts, K.sha256_bytes(data)))
         if len(event_rows) > MISP_MAX_EVENT_ROWS:
             oversized.append(uuid)
             continue
         rows.extend(event_rows)
+    if n := sum(missed.values()):
+        why = ", ".join(f"{count} {reason}" for reason, count in missed.items() if count)
+        raise ValueError(
+            f"incomplete refresh, {n} of {len(recent)} events not read ({why}); the list in use stays"
+        )
     keep = {f"{u}.{t}.json" for u, t, _ in files}
     for old in os.listdir(K.confined(root, cache)):
         if old not in keep:
             os.unlink(K.confined(root, os.path.join(cache, old)))
     digest = hashlib.sha256(
-        "\n".join(f"{u} {t} {h}" for u, t, h in sorted(files)).encode()
+        "\n".join(
+            [f"parser {MISP_PARSER_REVISION}", *(f"{u} {t} {h}" for u, t, h in sorted(files))]
+        ).encode()
     ).hexdigest()
     manifest_entry = {
         "name": "manifest.json",
@@ -1139,7 +1235,7 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
         "sha256": digest,
         "events": len(files),
         "downloaded_this_run": fetched,
-        "not_yet_downloaded": skipped,
+        "left_out": left_out,
         "skipped_oversized": oversized,
         "url": base + "<uuid>.json",
         "verified": "none-offered",
@@ -1147,35 +1243,79 @@ def fetch_misp(root: str, source: str, d: dict) -> tuple[list[dict], list[dict],
     return dedupe(rows), [manifest_entry, events_entry], digest
 
 
-def shrunk(root: str, source: str, cur: str, prev: dict, rows: list[dict], files: list) -> str:
-    """How much of the version in use an answer has lost, when that is more than
-    a list loses at once; empty when all is well."""
+def _entries(rows: list[dict]) -> set[str]:
+    return {f"{r['type']} {r['value']}" for r in rows}
+
+
+def shrunk(
+    root: str,
+    source: str,
+    cur: str,
+    prev: dict,
+    rows: list[dict],
+    files: list,
+    per_file: list[list[dict]],
+) -> dict[str, dict]:
+    """What an answer has lost of the version in use, when that is more than a
+    list loses at once: for the whole list ("") and for each file, the rows
+    before and now and the entries that are gone (None where the old file is not
+    kept). Empty when all is well."""
+    vdir = os.path.join(root, "upstream", source, cur)
     try:
-        known = K.read_json(root, os.path.join(root, "upstream", source, cur, "iocs.json"))
+        known = K.read_json(root, os.path.join(vdir, "iocs.json"))
     except (OSError, ValueError):
-        return ""
-    before, now = ({(r["type"], r["value"]) for r in some} for some in (known, rows))
-    lost = len(before - now)
-    if lost > len(before) * SHRINK_SHARE:
-        return f"{lost} of {len(before)} rows are gone"
+        return {}
+    lost: dict[str, dict] = {}
+    before, now = _entries(known), _entries(rows)
+    gone = before - now
+    if len(gone) > len(before) * SHRINK_SHARE:
+        lost[""] = {"was": len(before), "now": len(before) - len(gone), "gone": sorted(gone)}
     had = {f["name"]: f.get("rows") or 0 for f in prev.get("files", [])}
-    for f in files:
-        was = had.get(f["name"], 0)
-        if was - f.get("rows", 0) > was * SHRINK_SHARE:
-            return f"{f['name']} has {f.get('rows', 0)} rows, it had {was}"
-    return ""
+    for i, f in enumerate(files[: len(per_file)]):
+        was, name = had.get(f["name"], 0), f["name"]
+        if was - f["rows"] <= was * SHRINK_SHARE:
+            continue
+        try:
+            with K.confined_open(root, os.path.join(vdir, "raw-" + K.safe_name(name)), "rb") as fh:
+                old = parse_spamhaus(fh.read().decode("utf-8", "replace"))
+            gone = sorted(_entries(old) - _entries(per_file[i]))
+        except OSError:
+            gone = None
+        lost[name] = {"was": was, "now": f["rows"], "gone": gone}
+    return lost
 
 
-def refuse_shrunk(root: str, source: str, why: str) -> None:
-    """Refuses such an answer, until one a good while later is as short."""
+def same_loss(first: dict, now: dict) -> bool:
+    if first.get("gone") is None or now["gone"] is None:
+        return (first.get("was"), first.get("now")) == (now["was"], now["now"])
+    a, b = set(first["gone"]), set(now["gone"])
+    return len(a ^ b) <= len(a | b) * SHRINK_CHANGED
+
+
+def refuse_shrunk(root: str, source: str, cur: str, lost: dict[str, dict]) -> None:
+    """Refuses an answer that lost so much, until one a good while later has
+    lost the same of the same version. Any other loss starts the wait anew."""
     path = os.path.join(root, "upstream", source, SHRUNK_FILE)
     there = os.path.exists(K.confined(root, path))
-    if why:
-        first = parse_ts(str(read_json_file(K.confined(root, path)).get("at", ""))) if there else 0
-        if not first or time.time() - first < SHRINK_AGAIN_S:
-            if not first:
-                K.write_file(root, path, json.dumps({"at": now_s(), "why": why}).encode())
-            raise ValueError(f"{why}: refused unless a later answer is as short")
+    if lost:
+        held = read_json_file(K.confined(root, path)) if there else {}
+        scopes = held.get("lost") or {}
+        first = parse_ts(str(held.get("at", "")))
+        same = (
+            bool(first)
+            and held.get("version") == cur
+            and scopes.keys() == lost.keys()
+            and all(same_loss(scopes[k], lost[k]) for k in lost)
+        )
+        if not same or time.time() - first < SHRINK_AGAIN_S:
+            why = "; ".join(
+                f"{name or 'the list'} has {x['now']} rows, it had {x['was']}"
+                for name, x in lost.items()
+            )
+            if not same:
+                note = {"at": now_s(), "version": cur, "lost": lost}
+                K.write_file(root, path, json.dumps(note).encode())
+            raise ValueError(f"{why}: refused unless a later answer lacks the same entries")
     if there:
         os.unlink(K.confined(root, path))
 
@@ -1185,6 +1325,7 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
     raws: list[tuple[str, Resp]] = []
     published = ""
     per_file: list[list[dict]] = []
+    left_out: dict[str, int] = {}
     if d.get("misp"):
         rows, files, content_hash = fetch_misp(root, source, d)
         urls = [d["misp"] + "manifest.json"]
@@ -1216,7 +1357,7 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
         elif p == "sslbl":
             rows = parse_sslbl(*texts)
         elif p == "openphish":
-            rows = parse_openphish(texts[0])
+            rows = parse_openphish(texts[0], left_out)
         else:
             raise ValueError(f"no parser {p}")
         rows = dedupe(rows)
@@ -1252,13 +1393,11 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             prev = {}
         unchanged = prev.get("content_sha256") == content_hash
         if source in MAINTAINED:
-            refuse_shrunk(
-                root, source, "" if unchanged else shrunk(root, source, cur, prev, rows, files)
-            )
+            lost = {} if unchanged else shrunk(root, source, cur, prev, rows, files, per_file)
+            refuse_shrunk(root, source, cur, lost)
         if unchanged:
             return cur + " (unchanged)"
-    version = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H%MZ")
-    sdir, vdir = K.version_dir(root, source, version)
+    version, sdir, vdir = K.new_version(root, source)
     for (_u, r), f in zip(
         raws, [x for x in files if "bytes" in x and x.get("name") != "events"], strict=False
     ):
@@ -1289,6 +1428,7 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             "counts": {
                 "iocs": len(rows),
                 "dropped_private_or_own": len(dropped),
+                **left_out,
                 **{f"type_{k}": v for k, v in sorted(kinds.items())},
             },
         },
@@ -1302,7 +1442,9 @@ def prune(root: str, source: str) -> None:
     sdir = os.path.join(root, "upstream", source)
     cur = K.current_version(root, source)
     versions = sorted(
-        v for v in os.listdir(K.confined(root, sdir)) if re.match(r"^\d{4}-\d\d-\d\dT\d{4}Z$", v)
+        v
+        for v in os.listdir(K.confined(root, sdir))
+        if re.match(r"^\d{4}-\d\d-\d\dT\d{4}Z(\.\d{3,})?$", v)
     )
     for v in versions[:-KEEP_VERSIONS]:
         if v == cur:
@@ -2373,6 +2515,34 @@ def read_allowance(db, name: str, key: str, ts: float) -> None:
     db.commit()
 
 
+# The longest hold a Retry-After sets: one monthly allowance. A later date is a
+# fault of the answer, not a reason to stop for years.
+RETRY_AFTER_MAX_S = 31 * 86400
+
+
+def retry_after(header: str, received: float) -> float | None:
+    """Seconds to wait, counted from when the answer was received (RFC 9110
+    10.2.3: seconds or a date); None when the header asks for no wait at all."""
+    text = header.strip()
+    if re.fullmatch(r"[0-9]{1,18}", text):
+        wait = float(text)
+    else:
+        try:
+            at = email.utils.parsedate_to_datetime(text)
+            # The old asctime form names no zone; every HTTP date is GMT.
+            wait = (at if at.tzinfo else at.replace(tzinfo=dt.UTC)).timestamp() - received
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return min(wait, RETRY_AFTER_MAX_S) if wait > 0 else None
+
+
+def hold_until(st: dict, ts: float) -> float:
+    """When the provider is asked again at the earliest: the back-off, and the end
+    of the day when the provider closed it."""
+    closed = st["exhausted_day"] == day_of(ts)
+    return max(st["backoff_until"], ts // 86400 * 86400 + 86400 if closed else 0)
+
+
 def quota_exhausted(db, name: str, ts: float) -> bool:
     """Out of budget for now: the window's limit is spent, or the provider said so today."""
     spec = PROVIDERS[name]
@@ -2381,13 +2551,21 @@ def quota_exhausted(db, name: str, ts: float) -> bool:
     )["exhausted_day"] == day_of(ts)
 
 
-def resumes(spec: dict, ts: float) -> str:
-    """When an exhausted budget is next available (UTC date)."""
-    if spec["window"] == "month":
-        d = dt.datetime.fromtimestamp(ts, dt.UTC)
-        first = (d.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
-        return first.strftime("%Y-%m-%d")
-    return day_of(ts + 86400)
+def resumes(db, name: str, ts: float) -> str | None:
+    """The first UTC day a look-up goes out again, from the same counts the pass
+    uses (#128): the first on which the window's use is below the limit, and not
+    before a back-off ends. None when our own count has allowance left, so the
+    provider refused: nothing tells when it stops doing that."""
+    window = PROVIDERS[name]["window"]
+    limit = daily_limit(db, name, ts)[0]
+    if used(db, name, window, ts) < limit:
+        return None
+    midnight = ts // 86400 * 86400
+    for ahead in range(1, 33):
+        at = midnight + ahead * 86400
+        if used(db, name, window, at) < limit:
+            return day_of(max(at, get_state(db, name)["backoff_until"]))
+    return None
 
 
 def quota_row(db, name: str, ts: float) -> dict:
@@ -2408,7 +2586,7 @@ def quota_row(db, name: str, ts: float) -> dict:
         "remaining": max(0, limit - u),
         "interval_s": spec["interval"],
         "provider_limit": rate or None,
-        "backoff_until": iso(st["backoff_until"]) if st["backoff_until"] > ts else None,
+        "backoff_until": iso(hold_until(st, ts)) if st["backoff_until"] > ts else None,
     }
 
 
@@ -2608,6 +2786,10 @@ def lookup_pass(
             db.commit()
             continue
         outcome, doc, resp = do_lookup(db, name, itype, value, active[name], ts, own, domains)
+        received = clock()
+        asked_wait = (
+            retry_after(resp.headers.get("retry-after", ""), received) if resp is not None else None
+        )
         if waiting and outcome != "skip":
             bump(db, f"{name}:waiting", ts)
         if warned and outcome != "skip":
@@ -2653,15 +2835,14 @@ def lookup_pass(
         elif outcome == "rate":
             st = get_state(db, name)
             fails = st["fails"] + 1
-            ra = resp.headers.get("retry-after", "") if resp is not None else ""
-            wait_s = int(ra) if ra.isdigit() else min(6 * 3600, 60 * 2**fails)
+            wait_s = math.ceil(asked_wait or min(6 * 3600, 60 * 2**fails))
             if wait_s >= 3600 * 3 or resp is not None and resp.status == 402:
-                set_state(db, name, exhausted_day=day_of(ts))
+                set_state(db, name, exhausted_day=day_of(received))
             set_state(
                 db,
                 name,
                 fails=fails,
-                backoff_until=ts + wait_s,
+                backoff_until=received + wait_s,
                 last_error=f"rate limited (HTTP {resp.status if resp is not None else '?'}), backing off {wait_s}s",
             )
         else:  # retry: this indicator or the provider failed for now
@@ -2679,11 +2860,14 @@ def lookup_pass(
                     (attempts, ts + min(6 * 3600, 600 * 2**attempts), name, value),
                 )
             code = resp.status if resp is not None else "transport"
+            until = ts + min(3600, 30 * 2 ** min(fails, 7))
+            if asked_wait and resp.status == 503:
+                until = max(until, received + math.ceil(asked_wait))
             set_state(
                 db,
                 name,
                 fails=fails,
-                backoff_until=ts + min(3600, 30 * 2 ** min(fails, 7)),
+                backoff_until=until,
                 last_error=f"HTTP {code}, backing off",
             )
         db.commit()
@@ -2691,7 +2875,7 @@ def lookup_pass(
         set_state(db, name, last_pass=clock())
     db.commit()
     try:
-        return finish_pass(root, db, report, done, clock())
+        return finish_pass(root, db, report, done, clock(), only)
     finally:
         db.commit()
         db.close()
@@ -2744,9 +2928,14 @@ def not_answering(st: dict, spec: dict, quota: dict, waiting: int, ts: float) ->
     return f"no answer since {iso(st['last_ok'])}; {st['last_error']}"
 
 
-def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
+def finish_pass(
+    root: str, db, report: dict, done: dict, ts: float, only: set[str] | None = None
+) -> dict:
     exported = export_cache(root, db, ts)
     for name, spec in PROVIDERS.items():
+        # A provider a partial pass left out keeps the status of its own last pass (#136).
+        if only and name not in only:
+            continue
         st = get_state(db, name)
         has_key = spec["key"] is None or st["key_status"] != "missing"
         queue_n = db.execute("SELECT COUNT(*) FROM queue WHERE source=?", (name,)).fetchone()[0]
@@ -2766,7 +2955,14 @@ def finish_pass(root: str, db, report: dict, done: dict, ts: float) -> dict:
             # fetch ("unchanged"), so the freshness alarm stays quiet; the note
             # says why and until when. Any other run of failures is still "failed".
             status = "unchanged"
-            err = f"quota used up ({quota['used']}/{quota['limit']} per {spec['window']}); lookups resume {resumes(spec, ts)}"
+            count = f"{quota['used']}/{quota['limit']} per {spec['window']}"
+            day = resumes(db, name, ts)
+            err = (
+                f"quota used up ({count}); lookups resume {day}"
+                if day
+                else f"the provider refused more lookups ({count} used); "
+                "when it allows them again is not known"
+            )
         elif st["fails"] >= 3:
             status, err = "failed", st["last_error"]
         else:
@@ -3379,8 +3575,8 @@ def load(root: str, es, mode: str = "all") -> dict:
         feeds_changed = any(not k.startswith("lookup:") and k != "policies" for k in report)
         lookups_changed = any(k.startswith("lookup:") and v.get("rows") for k, v in report.items())
         for policy in POLICIES:
-            if (policy == "apiary-reputation-v1" and not lookups_changed) or (
-                policy != "apiary-reputation-v1" and not feeds_changed
+            if (policy == "apiary-reputation-v2" and not lookups_changed) or (
+                policy != "apiary-reputation-v2" and not feeds_changed
             ):
                 continue
             try:
