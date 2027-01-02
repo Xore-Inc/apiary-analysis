@@ -29,6 +29,7 @@ import os
 import re
 import resource
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -75,8 +76,40 @@ def drop() -> dict:
     return {"user": NOBODY, "group": NOBODY, "extra_groups": []} if os.geteuid() == 0 else {}
 
 
+def sweep() -> None:
+    """Ends whatever a drawing process left running: nobody runs nothing else in this container."""
+    if os.geteuid() != 0:
+        return
+    for _ in range(50):
+        found = False
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            try:
+                if entry.stat().st_uid == NOBODY:
+                    os.kill(int(entry.name), signal.SIGKILL)
+                    found = True
+            except OSError:
+                pass
+        try:  # this program is process 1: what it ended has to be collected here
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            pass
+        if not found:
+            return
+        time.sleep(0.02)
+
+
 def run(command: list[str], document: Path, seconds: float) -> tuple[int, bytes, bytes]:
     """The command over the document on its standard input: exit code, output, reports."""
+    try:
+        return _run(command, document, seconds)
+    finally:
+        sweep()
+
+
+def _run(command: list[str], document: Path, seconds: float) -> tuple[int, bytes, bytes]:
     with (
         document.open("rb") as source,
         tempfile.TemporaryFile() as out,
@@ -293,6 +326,7 @@ def one_pass(known: dict, drawn_by: str) -> None:
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
+    OUT.chmod(0o755)  # what draws must never write here
     # What an interrupted run left half drawn.
     for left in OUT.glob(".new-*"):
         shutil.rmtree(left, ignore_errors=True)

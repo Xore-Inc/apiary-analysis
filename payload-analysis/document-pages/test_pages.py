@@ -3,6 +3,7 @@ harmless and by hand; no captured file is used."""
 
 import hashlib
 import json
+import os
 import shutil
 import struct
 import sys
@@ -15,9 +16,15 @@ sys.path.insert(0, str(Path(__file__).parent))
 import pages  # noqa: E402
 from sample_pdf import TEXT, UNREADABLE, pdf  # noqa: E402
 
-pytestmark = pytest.mark.skipif(
-    not (shutil.which("pdftoppm") and shutil.which("pdfinfo")), reason="poppler not installed"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not (shutil.which("pdftoppm") and shutil.which("pdfinfo")), reason="poppler not installed"
+    ),
+    pytest.mark.skipif(
+        os.geteuid() == 0,
+        reason="as root it ends every process of nobody, also those of this machine",
+    ),
+]
 
 
 @pytest.fixture
@@ -149,8 +156,6 @@ def test_a_document_is_drawn_once_and_again_for_a_new_renderer(place):
 
 
 def test_only_the_newest_documents_are_kept(place, monkeypatch):
-    import os
-
     root, out = place
     monkeypatch.setattr(pages, "MAX_DOCUMENTS", 2)
     digests = [capture(root, pdf([TEXT + b" " * n])) for n in range(3)]

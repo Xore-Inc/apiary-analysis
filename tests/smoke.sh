@@ -45,7 +45,7 @@ case $name in
     chmod 755 "$work"
     docker run -d --name "$box" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
       --cap-add DAC_READ_SEARCH --cap-add SETUID --cap-add SETGID --cap-add KILL --memory 2g --pids-limit 64 \
-      --tmpfs /tmp --tmpfs /pages -v "$work/in:/payloads/in:ro,z" -e PAGES_PAYLOAD_ROOTS=/payloads/in "$IMAGE" >/dev/null
+      --tmpfs /tmp --tmpfs /pages:mode=0777 -v "$work/in:/payloads/in:ro,z" -e PAGES_PAYLOAD_ROOTS=/payloads/in "$IMAGE" >/dev/null
     for _ in $(seq 30); do
       if docker exec "$box" test -e "/pages/$digest.json"; then break; fi
       sleep 1
@@ -56,7 +56,14 @@ case $name in
     docker exec "$box" python3 -c 'import pathlib, pages
 out = pages.run(["id", "-u"], pathlib.Path("/app/pages.py"), 9)[1]
 assert out == b"65534\n", out
-assert pages.run(["sleep", "60"], pathlib.Path("/app/pages.py"), 1)[0] == -1'
+assert pages.run(["sleep", "60"], pathlib.Path("/app/pages.py"), 1)[0] == -1
+# It leaves nothing behind, and nobody cannot write where the pictures lie.
+left = ["sh", "-c", "sleep 61 & sleep 62 & touch /pages/x; exit 0"]
+assert pages.run(left, pathlib.Path("/app/pages.py"), 9)[0] == 0
+assert not pathlib.Path("/pages/x").exists()
+for stat in pathlib.Path("/proc").glob("[0-9]*/stat"):
+    name, state = stat.read_text().rsplit(")", 1)
+    assert "(sleep" not in name or state.split()[0] == "Z", name'
     ;;
   revdeck)
     serve 5000 /healthz --read-only --cap-drop ALL --tmpfs /tmp --tmpfs /data:mode=1777 \
