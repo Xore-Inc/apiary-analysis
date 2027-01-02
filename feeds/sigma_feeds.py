@@ -951,7 +951,8 @@ def sigma_run(
             failed(q, since, partial)
         elif missed and len(hits) >= MAX_HITS_PER_RULE:
             # More than one run takes: go on from the last hit next time.
-            last = _time(hits[-1]["_source"]["@timestamp"])
+            # The sort value, milliseconds: _source keeps whatever format was sent.
+            last = dt.datetime.fromtimestamp(hits[-1]["sort"][0] / 1000, dt.UTC)
             if last > since:
                 keep(q, last)
         if not hits:

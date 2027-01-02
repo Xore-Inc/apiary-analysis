@@ -287,7 +287,8 @@ class WindowTest(unittest.TestCase):
         self.es.down = {"b"}
         self.run_at(0)
         self.es.down = set()
-        hit = {"_index": "i", "_id": "1", "_source": {"@timestamp": "2027-01-02T11:00:00.000Z"}}
+        at = int(dt.datetime(2027, 1, 2, 11, tzinfo=dt.UTC).timestamp() * 1000)
+        hit = {"_index": "i", "_id": "1", "_source": {"@timestamp": at}, "sort": [at]}
         self.es.answers["b"] = {"hits": {"hits": [hit]}}
         with patch.object(feeds, "MAX_HITS_PER_RULE", 1):
             self.assertEqual(self.run_at(15)["behind"], 1)
