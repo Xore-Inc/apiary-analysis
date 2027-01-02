@@ -61,6 +61,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -229,7 +230,12 @@ def http_get(url: str, timeout: int = 600, headers: dict | None = None) -> bytes
         hdrs["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(checked_url(url), headers=hdrs)
     with _OPENER.open(req, timeout=timeout) as resp:
-        return resp.read()
+        # Without a length this cannot tell; what is fetched here is zip, tar.gz
+        # or JSON, and none of them reads when cut (#144).
+        try:
+            return resp.read()
+        except http.client.IncompleteRead as e:
+            raise ConnectionError(f"body cut off after {len(e.partial)} bytes") from None
 
 
 def gh_json(path: str):
@@ -1427,6 +1433,7 @@ def main(argv=None) -> int:
                     OSError,
                     zipfile.BadZipFile,
                     tarfile.TarError,
+                    EOFError,  # a gzip stream that ends early
                     KeyError,
                 ) as e:
                     write_status(
@@ -1520,6 +1527,7 @@ def main(argv=None) -> int:
         OSError,
         zipfile.BadZipFile,
         tarfile.TarError,
+        EOFError,  # a gzip stream that ends early
         KeyError,
     ) as e:
         print(f"upstream-rule-feeds: {a.cmd} failed: {e}", file=sys.stderr)

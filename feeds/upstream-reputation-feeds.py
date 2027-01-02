@@ -121,7 +121,7 @@ POLICIES = (
     "apiary-ioc-certsha1-v1",
     "apiary-reputation-v2",
 )
-KEEP_VERSIONS = 5
+KEEP_VERSIONS = K.KEEP_VERSIONS
 MAX_DOWNLOAD = 160 << 20
 
 # ---------------------------------------------------------------------------
@@ -378,8 +378,9 @@ def iso(ts: float) -> str:
 
 
 class Resp:
-    def __init__(self, status: int, headers: dict, body: bytes):
+    def __init__(self, status: int, headers: dict, body: bytes, length_told: bool = True):
         self.status, self.headers, self.body = status, headers, body
+        self.length_told = length_told
 
     def json(self):
         return json.loads(self.body.decode("utf-8", "replace"))
@@ -412,16 +413,19 @@ def http(
     opener = _KEYED if keyed else K._OPENER
     try:
         with opener.open(req, timeout=timeout) as resp:
-            body = resp.read(limit + 1)
+            body = K.read_whole(resp, limit + 1)
             if len(body) > limit:
                 raise OSError("download larger than the allowed size")
-            return Resp(resp.status, {k.lower(): v for k, v in resp.headers.items()}, body)
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            return Resp(resp.status, headers, body, K.length_told(resp))
     except urllib.error.HTTPError as e:
         try:
             body = e.read(1 << 20)
         except (OSError, HTTPException):
             body = b""
         return Resp(e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, body)
+    except K.CutOff:
+        raise  # its text says what happened and names no URL
     except (urllib.error.URLError, TimeoutError, OSError, HTTPException) as e:
         # HTTPException: a body cut off midway (IncompleteRead) is retried too (#74).
         reason = getattr(e, "reason", e)
@@ -1320,6 +1324,33 @@ def refuse_shrunk(root: str, source: str, cur: str, lost: dict[str, dict]) -> No
         os.unlink(K.confined(root, path))
 
 
+def says_where_it_ends(parser: str, text: str) -> bool:
+    """Whether a list sent without a length shows by itself that it is whole
+    (#144): the closing line of its format, with the count it names."""
+    if parser == "feodo":
+        return True  # one JSON array: a cut one does not parse
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return False
+    if parser == "sslbl":
+        rows = sum(not line.startswith("#") for line in lines)
+        if end := re.fullmatch(r"# END \((\d+)\) entries", lines[-1]):
+            return rows == int(end[1])
+        return rows == 0 and "deprecated" in text  # the retired address list
+    if parser in ("spamhaus", "asndrop"):
+        if lines[-1] == "; EOF":
+            return True
+        try:
+            end = json.loads(lines[-1])
+        except ValueError:
+            return False
+        rows = sum(line.startswith("{") for line in lines[:-1])
+        return (
+            isinstance(end, dict) and end.get("type") == "metadata" and end.get("records") == rows
+        )
+    return False  # a plain list of lines has no end of its own
+
+
 def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
     d = FEEDS[source]
     raws: list[tuple[str, Resp]] = []
@@ -1333,9 +1364,13 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
         headers = abusech_headers(abusech_key_path) if d.get("auth") == "abusech" else {}
         for url in d["urls"]:
             r = http_feed(url, headers=headers)
+            name = os.path.basename(urllib.parse.urlsplit(url).path)
             if r.status != 200:
+                raise ValueError(f"{name}: HTTP {r.status}")
+            text = r.body.decode("utf-8", "replace")
+            if not r.length_told and not says_where_it_ends(d["parser"], text):
                 raise ValueError(
-                    f"{os.path.basename(urllib.parse.urlsplit(url).path)}: HTTP {r.status}"
+                    f"{name}: sent without a length, and nothing in it shows that it is whole"
                 )
             raws.append((url, r))
             published = published or r.headers.get("last-modified", "")
@@ -1397,62 +1432,46 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             refuse_shrunk(root, source, cur, lost)
         if unchanged:
             return cur + " (unchanged)"
-    version, sdir, vdir = K.new_version(root, source)
-    for (_u, r), f in zip(
-        raws, [x for x in files if "bytes" in x and x.get("name") != "events"], strict=False
-    ):
-        if len(r.body) <= 8 << 20:
-            K.write_file(root, os.path.join(vdir, "raw-" + K.safe_name(f["name"])), r.body)
-    entry = K.write_file(
-        root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
-    )
-    kinds: dict[str, int] = {}
-    for r in rows:
-        kinds[r["type"]] = kinds.get(r["type"], 0) + 1
-    K.write_manifest(
-        root,
-        vdir,
-        {
-            "source": source,
-            "kind": "ioc",
-            "upstream": d["upstream"],
-            "version": version,
-            "upstream_release": version,
-            "upstream_published_at": published,
-            "retrieved_at": now_s(),
-            "urls": urls,
-            "files": [*files, {**entry, "verified": "parsed"}],
-            "content_sha256": content_hash,
-            "licence": d["licence"],
-            "verdict": d["verdict"],
-            "counts": {
-                "iocs": len(rows),
-                "dropped_private_or_own": len(dropped),
-                **left_out,
-                **{f"type_{k}": v for k, v in sorted(kinds.items())},
+    with K.publishing(root, source):
+        version, sdir, vdir = K.new_version(root, source)
+        for (_u, r), f in zip(
+            raws, [x for x in files if "bytes" in x and x.get("name") != "events"], strict=False
+        ):
+            if len(r.body) <= 8 << 20:
+                K.write_file(root, os.path.join(vdir, "raw-" + K.safe_name(f["name"])), r.body)
+        entry = K.write_file(
+            root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
+        )
+        kinds: dict[str, int] = {}
+        for r in rows:
+            kinds[r["type"]] = kinds.get(r["type"], 0) + 1
+        K.write_manifest(
+            root,
+            vdir,
+            {
+                "source": source,
+                "kind": "ioc",
+                "upstream": d["upstream"],
+                "version": version,
+                "upstream_release": version,
+                "upstream_published_at": published,
+                "retrieved_at": now_s(),
+                "urls": urls,
+                "files": [*files, {**entry, "verified": "parsed"}],
+                "content_sha256": content_hash,
+                "licence": d["licence"],
+                "verdict": d["verdict"],
+                "counts": {
+                    "iocs": len(rows),
+                    "dropped_private_or_own": len(dropped),
+                    **left_out,
+                    **{f"type_{k}": v for k, v in sorted(kinds.items())},
+                },
             },
-        },
-    )
-    K.switch_current(sdir, version)
-    prune(root, source)
+        )
+        K.switch_current(sdir, version)
+        K.prune(root, source)
     return version
-
-
-def prune(root: str, source: str) -> None:
-    sdir = os.path.join(root, "upstream", source)
-    cur = K.current_version(root, source)
-    versions = sorted(
-        v
-        for v in os.listdir(K.confined(root, sdir))
-        if re.match(r"^\d{4}-\d\d-\d\dT\d{4}Z(\.\d{3,})?$", v)
-    )
-    for v in versions[:-KEEP_VERSIONS]:
-        if v == cur:
-            continue
-        vdir = K.confined(root, os.path.join(sdir, v))
-        for name in os.listdir(vdir):
-            os.unlink(os.path.join(vdir, name))
-        os.rmdir(vdir)
 
 
 def write_status(
