@@ -1274,9 +1274,8 @@ class LLMWorker:
             "excluded_session_count": 0,
         }
         if not config.dry_run:
-            self.es = es or Elasticsearch(
-                config.es_host, request_timeout=ES_TIMEOUT, **es_auth_kwargs()
-            )
+            host = config.es_host
+            self.es = es or Elasticsearch(host, request_timeout=ES_TIMEOUT, **es_auth_kwargs())
             self.model = model or OllamaClient(config)
 
     def ensure_indices(self) -> None:
