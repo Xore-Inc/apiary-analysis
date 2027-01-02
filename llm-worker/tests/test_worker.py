@@ -1526,7 +1526,8 @@ class TranscriptCacheTests(unittest.TestCase):
                     properties={**worker.CACHE_FIELDS, **worker.REFERENCE_FIELDS},
                 ),
                 unittest.mock.call(
-                    index=worker.STATE_INDEX, properties=worker.STATE_REFERENCE_FIELDS
+                    index=worker.STATE_INDEX,
+                    properties={**worker.STATE_REFERENCE_FIELDS, **worker.CLAIM_FIELDS},
                 ),
             ],
         )

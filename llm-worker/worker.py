@@ -41,6 +41,7 @@ from contracts import (
     SanitizedText,
     SessionAnalysis,
     StrictAnnotation,
+    addresses_in,
     analyze_session,
     deterministic_flags,
     extract_iocs,
@@ -51,11 +52,12 @@ from contracts import (
     sanitize_text,
     session_prompt,
     transcript_key,
+    transcript_pattern,
 )
-from elasticsearch import ApiError, Elasticsearch, NotFoundError
+from elasticsearch import ApiError, ConflictError, Elasticsearch, NotFoundError
 from pydantic import ValidationError
 
-WORKER_VERSION = "0.4.0"
+WORKER_VERSION = "0.5.0"
 ANALYSIS_INDEX = "llm-analysis"
 STATE_INDEX = "llm-worker-state"
 STATUS_PATH = Path(
@@ -99,6 +101,14 @@ CAPTURE_COVERAGE_VALUES = frozenset(
     }
 )
 LOG = logging.getLogger("llm-worker")
+
+# How many waiting sessions a cycle reads from each end of the line. Reading
+# the newest too shows a transcript nobody has judged yet while older repeats
+# still wait.
+READY_PAGE = 1000
+# How long a session or a transcript stays with the worker that took it. Longer
+# than the two answers one session may need; after a kill it is free again.
+CLAIM_SECONDS = 900
 
 AnnotationT = TypeVar("AnnotationT", bound=StrictAnnotation)
 
@@ -161,6 +171,10 @@ def utcnow() -> datetime:
 
 def iso_now() -> str:
     return utcnow().isoformat().replace("+00:00", "Z")
+
+
+def claim_end() -> str:
+    return (utcnow() + timedelta(seconds=CLAIM_SECONDS)).isoformat()
 
 
 def env_bool(name: str, default: bool) -> bool:
@@ -272,6 +286,8 @@ class Config:
     log_level: str
     transcript_cache_enabled: bool = True
     transcript_cache_ttl_hours: int = 168
+    # 0 means as many as max_jobs_per_cycle.
+    max_sessions_per_cycle: int = 0
 
     @classmethod
     def from_env(cls) -> Config:
@@ -341,6 +357,10 @@ class Config:
             # model again (25,683 analyses came from 240 transcripts).
             transcript_cache_enabled=env_bool("LLM_TRANSCRIPT_CACHE_ENABLED", True),
             transcript_cache_ttl_hours=env_int("LLM_TRANSCRIPT_CACHE_TTL_HOURS", 168, 1, 2160),
+            # MAX_JOBS_PER_CYCLE bounds what the model is asked. This bounds
+            # all sessions finished in a cycle, repeats included: each one can
+            # raise an alert, and the alert notifier writes about one a second.
+            max_sessions_per_cycle=env_int("MAX_SESSIONS_PER_CYCLE", 0, 0, 1000),
         )
         config.validate_mode()
         return config
@@ -405,6 +425,8 @@ class Config:
             )
         if self.max_jobs_per_cycle != 1:
             raise ValueError("production session canary requires MAX_JOBS_PER_CYCLE=1")
+        if self.max_sessions_per_cycle > 1:
+            raise ValueError("production session canary requires MAX_SESSIONS_PER_CYCLE=0 or 1")
 
 
 class ModelRequestError(RuntimeError):
@@ -912,6 +934,8 @@ class SessionAccumulator:
     other_event_ids: list[str] = field(default_factory=list)
     finalized: bool = False
     attempts: int = 0
+    # Which version of the stored document this is: (_seq_no, _primary_term).
+    revision: tuple[int, int] | None = None
 
     @classmethod
     def from_document(cls, source: dict[str, Any], session_id: str) -> SessionAccumulator:
@@ -956,14 +980,26 @@ class SessionAccumulator:
         then the rest of the session."""
         return (self.command_event_ids + self.other_event_ids)[:MAX_EVENT_IDS]
 
-    def add_event(self, hit: dict[str, Any], max_content_chars: int) -> None:
+    def count_event(self, hit: dict[str, Any], max_content_chars: int) -> bool:
+        """Adds an event and says whether it was a new one. A command or the
+        first accepted login after the analysis is new evidence: the session
+        waits for an analysis again. That it was closed is not."""
+        before = (self.command_count, self.auth_success)
+        if not self.add_event(hit, max_content_chars):
+            return False
+        if self.finalized and (self.command_count, self.auth_success) != before:
+            self.finalized = False
+            self.attempts = 0
+        return True
+
+    def add_event(self, hit: dict[str, Any], max_content_chars: int) -> bool:
         raw_source = hit.get("_source")
         source: dict[str, Any] = raw_source if isinstance(raw_source, dict) else {}
         event_key = hashlib.sha256(
             f"{hit.get('_index', '')}\0{hit.get('_id', '')}".encode("utf-8", "replace")
         ).hexdigest()
         if event_key in self.event_hashes:
-            return
+            return False
         self.event_hashes = (self.event_hashes + [event_key])[-400:]
         timestamp = bounded_string(source.get("@timestamp"), 64)
         if timestamp and (not self.first_seen or timestamp < self.first_seen):
@@ -1011,6 +1047,7 @@ class SessionAccumulator:
                 )
             except (TypeError, ValueError):
                 self.duration_seconds = 0.0
+        return True
 
     def document(self) -> dict[str, Any]:
         return {
@@ -1103,9 +1140,11 @@ def analysis_mapping() -> dict[str, Any]:
 # #4252: transcript cache bookkeeping. transcript_key is set on every session
 # analysis; cache_hit/reused_from mark one that reused an earlier verdict
 # instead of calling the model. Only originals (cache_hit false) are reused,
-# so a verdict never ages past the TTL by being copied forward.
+# so a verdict never ages past the TTL by being copied forward. transcript_pattern
+# is the same key with the addresses in the commands left out.
 CACHE_FIELDS: dict[str, Any] = {
     "transcript_key": {"type": "keyword"},
+    "transcript_pattern": {"type": "keyword"},
     "cache_hit": {"type": "boolean"},
     "reused_from": {"type": "keyword"},
 }
@@ -1124,6 +1163,10 @@ STATE_REFERENCE_FIELDS: dict[str, Any] = {
     "command_event_ids": {"type": "keyword", "index": False, "doc_values": False},
     "other_event_ids": {"type": "keyword", "index": False, "doc_values": False},
 }
+
+# Until when a session, or a transcript the model is asked about, belongs to the
+# worker that took it.
+CLAIM_FIELDS: dict[str, Any] = {"claimed_until": {"type": "date"}}
 
 
 def state_mapping() -> dict[str, Any]:
@@ -1150,9 +1193,23 @@ def state_mapping() -> dict[str, Any]:
                 "updated_at": {"type": "date"},
                 "last_report_date": {"type": "date"},
                 **STATE_REFERENCE_FIELDS,
+                **CLAIM_FIELDS,
             }
         }
     }
+
+
+@dataclass
+class WaitingSession:
+    """A session of this cycle, with the keys its transcript is known by."""
+
+    state_id: str
+    accumulator: SessionAccumulator
+    analysis_id: str
+    key: str
+    pattern: str
+    # Nothing more to do for it in this cycle.
+    settled: bool = False
 
 
 class LLMWorker:
@@ -1199,7 +1256,9 @@ class LLMWorker:
         if not self.es.indices.exists(index=STATE_INDEX):
             self.es.indices.create(index=STATE_INDEX, body=state_mapping())
         else:
-            self.es.indices.put_mapping(index=STATE_INDEX, properties=STATE_REFERENCE_FIELDS)
+            self.es.indices.put_mapping(
+                index=STATE_INDEX, properties={**STATE_REFERENCE_FIELDS, **CLAIM_FIELDS}
+            )
 
     def load_checkpoint(self, job: str) -> str:
         assert self.es is not None
@@ -1224,10 +1283,48 @@ class LLMWorker:
         assert self.es is not None
         accumulator = SessionAccumulator(session_id=session_id)
         try:
-            source = self.es.get(index=STATE_INDEX, id=accumulator.state_id)["_source"]
-            return SessionAccumulator.from_document(source, session_id)
+            stored = self.es.get(index=STATE_INDEX, id=accumulator.state_id)
         except NotFoundError:
             return accumulator
+        accumulator = SessionAccumulator.from_document(stored["_source"], session_id)
+        accumulator.revision = (stored["_seq_no"], stored["_primary_term"])
+        return accumulator
+
+    def store_accumulator(self, accumulator: SessionAccumulator) -> None:
+        """Writes the document if it is still the one that was read; raises
+        ConflictError when another worker changed it meanwhile."""
+        assert self.es is not None
+        if accumulator.revision is None:
+            unchanged: dict[str, Any] = {"op_type": "create"}
+        else:
+            seq_no, primary_term = accumulator.revision
+            unchanged = {"if_seq_no": seq_no, "if_primary_term": primary_term}
+        self.es.index(
+            index=STATE_INDEX,
+            id=accumulator.state_id,
+            document=accumulator.document(),
+            **unchanged,
+        )
+
+    def collect_event(self, session_id: str, hit: dict[str, Any], is_close: bool) -> str:
+        """Adds one event to its session: "counted", "known" when it was
+        counted before, or "close_only" when nothing but a close is known."""
+        for _ in range(5):
+            accumulator = self.load_accumulator(session_id)
+            # Most Cowrie connections close without ever reaching a command.
+            # Do not create one state document per scanner-only connection;
+            # a close event is useful only after this bounded accumulator has
+            # already observed authentication or command evidence.
+            if is_close and accumulator.command_count == 0 and not accumulator.auth_success:
+                return "close_only"
+            if not accumulator.count_event(hit, self.config.max_content_chars):
+                return "known"
+            try:
+                self.store_accumulator(accumulator)
+                return "counted"
+            except ConflictError:
+                continue
+        raise RuntimeError("a session's state kept changing; the page is read again")
 
     def collect_session_events(self) -> int:
         assert self.es is not None
@@ -1285,27 +1382,13 @@ class LLMWorker:
                 continue
             usable += 1
             covered_session_ids.add(session_id)
-            accumulator = self.load_accumulator(session_id)
             event_id = bounded_string(nested(source, "honeypot", "eventid"), 120).lower()
-            # Most Cowrie connections close without ever reaching a command.
-            # Do not create one state document per scanner-only connection;
-            # a close event is useful only after this bounded accumulator has
-            # already observed authentication or command evidence.
-            if (
-                event_id == "cowrie.session.closed"
-                and accumulator.command_count == 0
-                and not accumulator.auth_success
-            ):
-                latest = max(latest, timestamp)
+            outcome = self.collect_event(session_id, hit, event_id == "cowrie.session.closed")
+            if outcome == "close_only":
                 close_only_skipped += 1
                 covered_session_ids.discard(session_id)
                 excluded_session_ids.add(session_id)
-                continue
-            if not accumulator.finalized:
-                accumulator.add_event(hit, self.config.max_content_chars)
-                self.es.index(
-                    index=STATE_INDEX, id=accumulator.state_id, document=accumulator.document()
-                )
+            elif outcome == "counted":
                 accumulated += 1
             latest = max(latest, timestamp)
         if latest:
@@ -1327,41 +1410,134 @@ class LLMWorker:
         return len(hits)
 
     def ready_sessions(self) -> list[tuple[str, SessionAccumulator]]:
+        """Sessions waiting for an analysis: the oldest, and when more wait
+        than one page holds, the newest after them."""
         assert self.es is not None
         idle_before = (utcnow() - timedelta(seconds=self.config.session_idle_seconds)).isoformat()
-        response = self.es.search(
-            index=STATE_INDEX,
-            body={
-                "query": {
-                    "bool": {
-                        "filter": [
-                            {"term": {"kind": "session_accumulator"}},
-                            {"term": {"finalized": False}},
-                            {"range": {"command_count": {"gte": 5}}},
-                        ],
-                        "should": [
-                            {"term": {"closed": True}},
-                            {"range": {"last_seen": {"lte": idle_before}}},
-                        ],
-                        "minimum_should_match": 1,
-                    }
-                },
-                "sort": [{"last_seen": {"order": "asc"}}],
-                "size": self.config.max_jobs_per_cycle,
+        body: dict[str, Any] = {
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"kind": "session_accumulator"}},
+                        {"term": {"finalized": False}},
+                        {"range": {"command_count": {"gte": 5}}},
+                    ],
+                    "should": [
+                        {"term": {"closed": True}},
+                        {"range": {"last_seen": {"lte": idle_before}}},
+                    ],
+                    "minimum_should_match": 1,
+                    "must_not": [{"range": {"claimed_until": {"gt": iso_now()}}}],
+                }
             },
-        )
+            "size": READY_PAGE,
+            "seq_no_primary_term": True,
+            # Long, and not needed: the state is changed here, never rewritten.
+            "_source": {"excludes": ["event_hashes"]},
+        }
+        hits: dict[str, dict[str, Any]] = {}
+        for order in ("asc", "desc"):
+            response = self.es.search(
+                index=STATE_INDEX, body={**body, "sort": [{"last_seen": {"order": order}}]}
+            )
+            page = response.get("hits", {}).get("hits", [])
+            for hit in page:
+                hits.setdefault(str(hit.get("_id")), hit)
+            if len(page) < READY_PAGE:
+                break
         ready: list[tuple[str, SessionAccumulator]] = []
-        for hit in response.get("hits", {}).get("hits", []):
+        for state_id, hit in hits.items():
             raw_source = hit.get("_source")
             source: dict[str, Any] = raw_source if isinstance(raw_source, dict) else {}
             session_id = source.get("session_id")
             if isinstance(session_id, str) and session_id:
                 accumulator = SessionAccumulator.from_document(source, session_id)
+                if "_seq_no" in hit:
+                    accumulator.revision = (hit["_seq_no"], hit["_primary_term"])
                 if not accumulator.closed:
                     accumulator.terminal_observation = TERMINAL_OBSERVATION_IDLE
                     accumulator.capture_coverage = CAPTURE_COVERAGE_MISSING
-                ready.append((str(hit.get("_id")), accumulator))
+                ready.append((state_id, accumulator))
         return ready
+
+    def update_session(
+        self, state_id: str, accumulator: SessionAccumulator, change: dict[str, Any]
+    ) -> bool:
+        """Changes fields of a waiting session; False when its document is no
+        longer the one that was read: another worker took it, or it went on."""
+        assert self.es is not None
+        unchanged: dict[str, Any] = {}
+        if accumulator.revision is not None:
+            seq_no, primary_term = accumulator.revision
+            unchanged = {"if_seq_no": seq_no, "if_primary_term": primary_term}
+        try:
+            stored = self.es.update(
+                index=STATE_INDEX,
+                id=state_id,
+                doc={**change, "updated_at": iso_now()},
+                **unchanged,
+            )
+        except (ConflictError, NotFoundError):
+            return False
+        accumulator.revision = (stored["_seq_no"], stored["_primary_term"])
+        return True
+
+    def claim_session(self, state_id: str, accumulator: SessionAccumulator) -> bool:
+        return self.update_session(state_id, accumulator, {"claimed_until": claim_end()})
+
+    def settle_session(self, state_id: str, accumulator: SessionAccumulator) -> None:
+        """Ends the work on a session. One that went on meanwhile keeps
+        waiting: what was written does not cover its new events."""
+        settled = self.update_session(
+            state_id,
+            accumulator,
+            {
+                "finalized": accumulator.finalized,
+                "attempts": accumulator.attempts,
+                "terminal_observation": accumulator.terminal_observation,
+                "capture_coverage": accumulator.capture_coverage,
+                "claimed_until": None,
+            },
+        )
+        if not settled:
+            LOG.info("a session went on while it was analysed; it waits again")
+
+    def claim_transcript(self, name: str) -> tuple[int, int] | None:
+        """Takes a transcript for this worker before the model is asked about
+        it. None while another worker has it; its answer is reused then."""
+        assert self.es is not None
+        claim = {"kind": "transcript_claim", "claimed_until": claim_end(), "updated_at": iso_now()}
+        claim_id = f"claim-{name}"
+        try:
+            stored = self.es.create(index=STATE_INDEX, id=claim_id, document=claim)
+        except ConflictError:
+            try:
+                held = self.es.get(index=STATE_INDEX, id=claim_id)
+                if str(held["_source"].get("claimed_until") or "") > iso_now():
+                    return None
+                stored = self.es.index(
+                    index=STATE_INDEX,
+                    id=claim_id,
+                    document=claim,
+                    if_seq_no=held["_seq_no"],
+                    if_primary_term=held["_primary_term"],
+                )
+            except (ConflictError, NotFoundError):
+                return None
+        return stored["_seq_no"], stored["_primary_term"]
+
+    def release_transcript(self, name: str, claim: tuple[int, int]) -> None:
+        assert self.es is not None
+        try:
+            self.es.delete(
+                index=STATE_INDEX,
+                id=f"claim-{name}",
+                if_seq_no=claim[0],
+                if_primary_term=claim[1],
+            )
+        except ApiError as exc:
+            # It ends by itself; until then only this transcript waits.
+            LOG.warning("a transcript claim was not released (%s)", type(exc).__name__)
 
     def base_document(
         self,
@@ -1452,7 +1628,33 @@ class LLMWorker:
         }
         self.es.index(index=ANALYSIS_INDEX, id=f"error-{analysis_id}", document=document)
 
-    def cached_verdict(self, key: str) -> dict[str, Any] | None:
+    def remember_verdict(self, key: str, source: dict[str, Any], expires: float) -> None:
+        cache = self._verdict_cache if self._verdict_cache is not None else {}
+        self._verdict_cache = cache
+        if len(cache) > 4096:
+            cache.clear()
+        cache[key] = (expires, source)
+
+    def verdict_for(
+        self, key: str, pattern: str, analysis_id: str, commands: list[str]
+    ) -> dict[str, Any] | None:
+        """The verdict this session can share: of the same transcript, or of one
+        that differs in addresses only. The latter not when its summary names an
+        address this session never used."""
+        same = self.cached_verdict(key)
+        if same is not None and self.annotation_from_cache(same) is not None:
+            return same
+        alike = self.cached_verdict(pattern, "transcript_pattern")
+        if (
+            alike is None
+            or alike.get("analysis_id") == analysis_id
+            or self.annotation_from_cache(alike) is None
+        ):
+            return None
+        foreign = addresses_in(str(alike.get("summary") or "")) - addresses_in("\n".join(commands))
+        return None if foreign else alike
+
+    def cached_verdict(self, key: str, field: str = "transcript_key") -> dict[str, Any] | None:
         """An earlier original verdict for this transcript key, or None.
 
         Looked up in this process first, then in llm-analysis: the newest
@@ -1475,7 +1677,7 @@ class LLMWorker:
                 query={
                     "bool": {
                         "filter": [
-                            {"term": {"transcript_key": key}},
+                            {"term": {field: key}},
                             {"term": {"doc_type": "session"}},
                             {"term": {"cache_hit": False}},
                             {
@@ -1492,6 +1694,7 @@ class LLMWorker:
                 size=1,
                 source_includes=[
                     "analysis_id",
+                    "transcript_key",
                     "@timestamp",
                     "summary",
                     "intent",
@@ -1518,9 +1721,7 @@ class LLMWorker:
             ).timestamp()
         except ValueError:
             stamped = now
-        if len(cache) > 4096:
-            cache.clear()
-        cache[key] = (stamped + ttl, source)
+        self.remember_verdict(key, source, stamped + ttl)
         return source
 
     def annotation_from_cache(self, source: dict[str, Any]) -> SessionAnalysis | None:
@@ -1542,104 +1743,104 @@ class LLMWorker:
             return None
 
     def analyze_ready_sessions(self) -> int:
+        """Finishes waiting sessions: first those whose transcript has no
+        verdict yet, one per transcript, then repeats of known ones."""
         assert self.es is not None and self.model is not None
-        completed = 0
         self.session_cache_hits = 0
-        for state_id, accumulator in self.ready_sessions():
-            transcript, _ = sanitize_commands(
-                accumulator.commands,
-                self.config.max_content_chars,
+        ready = self.ready_sessions()
+        if not ready:
+            return 0
+        try:
+            digest = self.model.model_digest()
+        except (ModelRequestError, ModelResponseError) as exc:
+            # No session's fault, so none of their attempts is used up.
+            LOG.warning("the model is not available (%s); sessions wait", type(exc).__name__)
+            return 0
+        most = self.config.max_sessions_per_cycle or self.config.max_jobs_per_cycle
+        reuse = self.config.transcript_cache_enabled
+        verdicts: dict[str, dict[str, Any] | None] = {}
+        waiting = []
+        completed = asked = 0
+        asked_keys: set[str] = set()
+        asked_patterns: set[str] = set()
+        for state_id, accumulator in ready:
+            session = WaitingSession(
+                state_id,
+                accumulator,
+                hashlib.sha256(f"session\0{accumulator.session_id}".encode()).hexdigest(),
+                transcript_key(
+                    accumulator.commands, accumulator.auth_success, SESSION_PROMPT_VERSION, digest
+                ),
+                transcript_pattern(
+                    accumulator.commands, accumulator.auth_success, SESSION_PROMPT_VERSION, digest
+                ),
             )
-            requoted = False
-            started = time.monotonic()
-            analysis_id = hashlib.sha256(f"session\0{accumulator.session_id}".encode()).hexdigest()
+            waiting.append(session)
+            # One that differs from an answered one in addresses only is looked
+            # up again: it may share that answer.
+            if session.key not in verdicts or (
+                verdicts[session.key] is None
+                and session.key not in asked_keys
+                and session.pattern in asked_patterns
+            ):
+                verdicts[session.key] = self.shared_verdict(session)
+            # One session asks for all of its transcript; the rest are repeats
+            # of it below, or in a later cycle when this one fails.
+            if verdicts[session.key] is not None or (reuse and session.key in asked_keys):
+                continue
+            if asked < self.config.max_jobs_per_cycle and completed < most:
+                asked_keys.add(session.key)
+                asked_patterns.add(session.pattern)
+                answered = self.ask_about_session(session)
+                asked += answered is not None
+                completed += answered is True
+                if answered is not False:
+                    verdicts[session.key] = self.shared_verdict(session)
+        for session in waiting:
+            if completed >= most:
+                break
+            verdict = verdicts[session.key]
+            if verdict is not None and not session.settled:
+                completed += self.repeat_verdict(session, verdict)
+        return completed
+
+    def shared_verdict(self, session: WaitingSession) -> dict[str, Any] | None:
+        return self.verdict_for(
+            session.key, session.pattern, session.analysis_id, session.accumulator.commands
+        )
+
+    def ask_about_session(self, session: WaitingSession) -> bool | None:
+        """Asks the model about one session. True when it is analysed, False
+        when the model failed, None when nothing was asked: another worker has
+        the session or its transcript, or has just answered it."""
+        assert self.model is not None
+        name = session.pattern if self.config.transcript_cache_enabled else session.state_id
+        claim = self.claim_transcript(name)
+        if claim is None:
+            return None
+        accumulator = session.accumulator
+        try:
+            if self.shared_verdict(session) is not None:
+                return None
+            session.settled = True
+            if not self.claim_session(session.state_id, accumulator):
+                return None
             try:
-                key = transcript_key(
-                    accumulator.commands,
-                    accumulator.auth_success,
-                    SESSION_PROMPT_VERSION,
-                    self.model.model_digest(),
+                transcript, _ = sanitize_commands(
+                    accumulator.commands, self.config.max_content_chars
                 )
-                cached = self.cached_verdict(key)
-                raw_annotation = self.annotation_from_cache(cached) if cached else None
-                if raw_annotation is not None:
-                    telemetry = {
-                        "prompt_tokens": None,
-                        "output_tokens": None,
-                        "done_reason": "cache",
-                    }
-                    self.session_cache_hits += 1
-                else:
-                    cached = None
-                    raw_annotation, telemetry, requoted = analyze_session(
-                        self.model.analyze,
-                        transcript,
-                        accumulator.duration_seconds,
-                        accumulator.command_count,
-                        accumulator.auth_success,
-                    )
-                annotation, flags = postprocess_annotation(raw_annotation, transcript.text)
-                if requoted:
-                    flags.append("answer_quoted_comment_text")
-                document = self.base_document(
-                    analysis_id,
-                    "session",
-                    SESSION_PROMPT_VERSION,
+                started = time.monotonic()
+                raw_annotation, telemetry, requoted = analyze_session(
+                    self.model.analyze,
                     transcript,
-                    int((time.monotonic() - started) * 1000),
-                    telemetry,
+                    accumulator.duration_seconds,
+                    accumulator.command_count,
+                    accumulator.auth_success,
                 )
-                document.update(annotation.model_dump())
-                document.update(
-                    {
-                        "source_index": accumulator.source_index,
-                        "source_id": accumulator.session_id,
-                        "session_id": accumulator.session_id,
-                        "src_ip": accumulator.src_ip,
-                        "sensor": accumulator.sensor,
-                        "event_ids": accumulator.event_ids,
-                        "model_severity": raw_annotation.severity,
-                        "deterministic_flags": flags,
-                        "transcript_key": key,
-                        "cache_hit": cached is not None,
-                        "reused_from": str(cached.get("analysis_id") or "") if cached else "",
-                    }
+                self.store_analysis(
+                    session, transcript, raw_annotation, telemetry, requoted, started, None
                 )
-                if (
-                    cached is not None
-                    and cached.get("embedding")
-                    and cached.get("embedding_model") == self.config.embedding_model
-                ):
-                    document.update(
-                        {
-                            k: cached[k]
-                            for k in ("embedding", "embedding_model", "embedding_model_digest")
-                            if k in cached
-                        }
-                    )
-                elif self.config.embedding_enabled and annotation.summary:
-                    try:
-                        document.update(
-                            {
-                                "embedding": self.model.embed(annotation.summary),
-                                "embedding_model": self.config.embedding_model,
-                                "embedding_model_digest": self.model.embedding_digest(),
-                            }
-                        )
-                    except (ModelRequestError, ModelResponseError) as exc:
-                        # #151: never fails the surrounding session analysis
-                        # -- the document is still indexed below, just
-                        # without an embedding this cycle. A future
-                        # re-embed pass (keyed on embedding_model_digest
-                        # not matching the currently configured digest, or
-                        # the field being absent entirely) can backfill it.
-                        LOG.warning(
-                            "embedding failed for session analysis (%s); continuing without it",
-                            type(exc).__name__,
-                        )
-                self.es.index(index=ANALYSIS_INDEX, id=f"session-{analysis_id}", document=document)
                 accumulator.finalized = True
-                completed += 1
             except (ModelRequestError, ModelResponseError) as exc:
                 accumulator.attempts += 1
                 LOG.warning(
@@ -1649,14 +1850,122 @@ class LLMWorker:
                 )
                 if accumulator.attempts >= 3:
                     self.record_error(
-                        analysis_id,
+                        session.analysis_id,
                         accumulator.session_id,
                         type(exc).__name__,
                         accumulator.attempts,
                     )
                     accumulator.finalized = True
-            self.es.index(index=STATE_INDEX, id=state_id, document=accumulator.document())
-        return completed
+                self.settle_session(session.state_id, accumulator)
+                return False
+            self.settle_session(session.state_id, accumulator)
+            return True
+        finally:
+            self.release_transcript(name, claim)
+
+    def repeat_verdict(self, session: WaitingSession, verdict: dict[str, Any]) -> bool:
+        """Finishes a session with the verdict of an earlier one."""
+        accumulator = session.accumulator
+        raw_annotation = self.annotation_from_cache(verdict)
+        if raw_annotation is None or not self.claim_session(session.state_id, accumulator):
+            return False
+        # Its own verdict: the worker was stopped after writing the analysis
+        # and before noting it. Written again it would be a repeat of itself.
+        if verdict.get("analysis_id") != session.analysis_id:
+            transcript, _ = sanitize_commands(accumulator.commands, self.config.max_content_chars)
+            telemetry = {"prompt_tokens": None, "output_tokens": None, "done_reason": "cache"}
+            self.store_analysis(
+                session, transcript, raw_annotation, telemetry, False, time.monotonic(), verdict
+            )
+            self.session_cache_hits += 1
+        accumulator.finalized = True
+        self.settle_session(session.state_id, accumulator)
+        return True
+
+    def store_analysis(
+        self,
+        session: WaitingSession,
+        transcript: SanitizedText,
+        raw_annotation: SessionAnalysis,
+        telemetry: dict[str, Any],
+        requoted: bool,
+        started: float,
+        cached: dict[str, Any] | None,
+    ) -> None:
+        assert self.es is not None and self.model is not None
+        accumulator = session.accumulator
+        annotation, flags = postprocess_annotation(raw_annotation, transcript.text)
+        if requoted:
+            flags.append("answer_quoted_comment_text")
+        document = self.base_document(
+            session.analysis_id,
+            "session",
+            SESSION_PROMPT_VERSION,
+            transcript,
+            int((time.monotonic() - started) * 1000),
+            telemetry,
+        )
+        document.update(annotation.model_dump())
+        document.update(
+            {
+                "source_index": accumulator.source_index,
+                "source_id": accumulator.session_id,
+                "session_id": accumulator.session_id,
+                "src_ip": accumulator.src_ip,
+                "sensor": accumulator.sensor,
+                "event_ids": accumulator.event_ids,
+                "model_severity": raw_annotation.severity,
+                "deterministic_flags": flags,
+                "transcript_key": session.key,
+                "transcript_pattern": session.pattern,
+                "cache_hit": cached is not None,
+                "reused_from": str(cached.get("analysis_id") or "") if cached else "",
+            }
+        )
+        if (
+            cached is not None
+            and cached.get("embedding")
+            and cached.get("embedding_model") == self.config.embedding_model
+        ):
+            document.update(
+                {
+                    k: cached[k]
+                    for k in ("embedding", "embedding_model", "embedding_model_digest")
+                    if k in cached
+                }
+            )
+        elif self.config.embedding_enabled and annotation.summary:
+            try:
+                document.update(
+                    {
+                        "embedding": self.model.embed(annotation.summary),
+                        "embedding_model": self.config.embedding_model,
+                        "embedding_model_digest": self.model.embedding_digest(),
+                    }
+                )
+            except (ModelRequestError, ModelResponseError) as exc:
+                # #151: never fails the surrounding session analysis
+                # -- the document is still indexed below, just
+                # without an embedding this cycle. A future
+                # re-embed pass (keyed on embedding_model_digest
+                # not matching the currently configured digest, or
+                # the field being absent entirely) can backfill it.
+                LOG.warning(
+                    "embedding failed for session analysis (%s); continuing without it",
+                    type(exc).__name__,
+                )
+        # An original can be found by a search at once: another worker looks for
+        # it as soon as the transcript is released.
+        self.es.index(
+            index=ANALYSIS_INDEX,
+            id=f"session-{session.analysis_id}",
+            document=document,
+            refresh=cached is None,
+        )
+        if cached is None:
+            expires = time.time() + self.config.transcript_cache_ttl_hours * 3600
+            self.remember_verdict(session.key, document, expires)
+            self.remember_verdict(session.pattern, document, expires)
 
     def scan_payload_candidates(self) -> list[tuple[float, Path, int]]:
         """Stats-only walk: (mtime, path, size), no content read.
