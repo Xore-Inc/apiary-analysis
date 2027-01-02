@@ -20,6 +20,8 @@ services:
     cap_add: [DAC_READ_SEARCH, SETUID, SETGID, KILL]
     environment:
       PAGES_PAYLOAD_ROOTS: /payloads/dionaea/binaries:/payloads/cowrie:/payloads/uploads:/payloads/run-downloads
+      # Files here have names of their own, not checksums.
+      PAGES_ANY_NAME_ROOTS: /payloads/zeek
       PAGES_OUT: /pages
       PAGES_INTERVAL: "300"
     volumes:
@@ -42,6 +44,10 @@ services:
       - type: bind
         source: /var/lib/apiary-uploads/run-downloads
         target: /payloads/run-downloads
+        read_only: true
+      - type: bind
+        source: /opt/stacks/apiary/logs/zeek-proxy-extract
+        target: /payloads/zeek
         read_only: true
       - type: volume
         source: document-pages

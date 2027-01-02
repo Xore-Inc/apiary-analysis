@@ -37,8 +37,11 @@ import time
 import zlib
 from datetime import UTC, datetime
 from pathlib import Path
+from stat import S_ISREG
 
 ROOTS = [Path(v) for v in os.getenv("PAGES_PAYLOAD_ROOTS", "").split(":") if v]
+# Folders whose files are not named by a checksum (what Zeek cuts out of traffic).
+ANY_NAME_ROOTS = [Path(v) for v in os.getenv("PAGES_ANY_NAME_ROOTS", "").split(":") if v]
 OUT = Path(os.getenv("PAGES_OUT", "/pages"))
 INTERVAL = max(60, int(os.getenv("PAGES_INTERVAL", "300")))
 
@@ -46,6 +49,8 @@ INTERVAL = max(60, int(os.getenv("PAGES_INTERVAL", "300")))
 POLICY = 1
 # The newest documents only, so that nobody can fill the disk with uploads.
 MAX_DOCUMENTS = 200
+# Files read for the first time in one round; the rest follow in the next ones.
+MAX_NEW_FILES = 1000
 MAX_INPUT = 64 << 20
 MAX_PAGES = 20
 MAX_DOCUMENT_OUTPUT = 20 << 20
@@ -238,40 +243,57 @@ def is_pdf(path: Path) -> bool:
         return b"%PDF-" in handle.read(1024)
 
 
-def documents(known: dict) -> dict[str, Path] | None:
-    """Every PDF below the roots by its SHA-256, the newest first. None when a
-    root could not be read: then nothing may be taken for deleted."""
-    found: list[tuple[int, str, Path]] = []
-    seen = {}
+def candidates() -> list[tuple[os.stat_result, Path]]:
+    """Every file below the roots that may be a document, the newest first."""
+    found = []
 
     def unreadable(error: OSError) -> None:
         raise error
 
+    for root, any_name in [(r, False) for r in ROOTS] + [(r, True) for r in ANY_NAME_ROOTS]:
+        for folder, _, names in os.walk(root, onerror=unreadable):
+            for name in names:
+                path = Path(folder) / name
+                if not (any_name or HASH_NAME.fullmatch(name)):
+                    continue
+                try:
+                    stat = path.lstat()
+                except FileNotFoundError:  # pruned since it was listed
+                    continue
+                if S_ISREG(stat.st_mode):
+                    found.append((stat, path))
+    return sorted(found, key=lambda item: (item[0].st_mtime_ns, item[1]), reverse=True)
+
+
+def documents(known: dict) -> tuple[dict[str, Path], bool] | None:
+    """Every PDF below the roots by its SHA-256, the newest first, and whether
+    files are left to read. None when a root could not be read: then nothing
+    may be taken for deleted."""
+    seen, out, new, unread = {}, {}, 0, False
     try:
-        for root in ROOTS:
-            for folder, _, names in os.walk(root, onerror=unreadable):
-                for name in names:
-                    path = Path(folder) / name
-                    if not HASH_NAME.fullmatch(name) or path.is_symlink() or not path.is_file():
-                        continue
-                    stat = path.stat()
-                    key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-                    if key not in known:
-                        pdf = 0 < stat.st_size <= MAX_INPUT and is_pdf(path)
-                        known[key] = hashlib.sha256(path.read_bytes()).hexdigest() if pdf else ""
-                    seen[key] = known[key]
-                    if known[key]:
-                        found.append((stat.st_mtime_ns, known[key], path))
+        for stat, path in candidates():
+            key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            if key not in known:
+                if new >= MAX_NEW_FILES:
+                    unread = True
+                    continue
+                new += 1
+                try:
+                    pdf = 0 < stat.st_size <= MAX_INPUT and is_pdf(path)
+                    known[key] = hashlib.sha256(path.read_bytes()).hexdigest() if pdf else ""
+                except FileNotFoundError:
+                    continue
+            digest = seen[key] = known[key]
+            if digest and (digest in out or len(out) < MAX_DOCUMENTS):
+                out.setdefault(digest, path)
     except OSError as error:
         print(f"payload roots: {type(error).__name__}, nothing is removed this time", flush=True)
         return None
-    known.clear()
+    # While files are unread, what is known of the others is kept.
+    if not unread:
+        known.clear()
     known.update(seen)
-    out: dict[str, Path] = {}
-    for _, digest, path in sorted(found, reverse=True):
-        if digest in out or len(out) < MAX_DOCUMENTS:
-            out.setdefault(digest, path)
-    return out
+    return out, unread
 
 
 def current(digest: str, drawn_by: str) -> bool:
@@ -310,11 +332,24 @@ def render(digest: str, document: Path, drawn_by: str) -> None:
     print(f"{digest[:16]}: {manifest['state']}, {len(manifest['pages'])} pages", flush=True)
 
 
+def drawn_at(digest: str) -> float:
+    try:
+        return (OUT / f"{digest}.json").stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def one_pass(known: dict, drawn_by: str) -> None:
-    wanted = documents(known)
-    if wanted is None:
+    found = documents(known)
+    if found is None:
         return
-    for digest in {path.name[:64] for path in OUT.iterdir() if path.is_file()} - set(wanted):
+    wanted, unread = found
+    gone = {path.name[:64] for path in OUT.iterdir() if path.is_file()} - set(wanted)
+    if unread:
+        # A file not read yet may be the source of a picture: keep the newest,
+        # as far as the limit on documents leaves room.
+        gone = sorted(gone, key=drawn_at, reverse=True)[max(0, MAX_DOCUMENTS - len(wanted)) :]
+    for digest in gone:
         remove(digest)
     for digest, document in wanted.items():
         if not current(digest, drawn_by):
