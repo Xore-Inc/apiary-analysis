@@ -10,6 +10,7 @@ import io
 import json
 import os
 import socket
+import sys
 import tarfile
 import threading
 import urllib.parse
@@ -19,6 +20,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+# the rule script imports its Sigma half from beside itself
+sys.path.insert(0, str(ROOT / "feeds"))
 
 
 def module(name: str, file: str):
