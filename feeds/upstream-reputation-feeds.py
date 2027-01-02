@@ -2356,7 +2356,7 @@ def read_candidates(path: str) -> list[dict]:
         and c.get("value")
         and all(
             isinstance(c.get(k, 0), int | float) and math.isfinite(c.get(k, 0))
-            for k in ("priority", "last_seen", "first_seen")
+            for k in ("priority", "last_seen", "first_seen", "worth")
         )
     ]
 
@@ -2421,10 +2421,18 @@ WARNED = 1e12
 WARNED_SHARE = 3
 
 
+# What an indicator is worth looking up for, highest first: it left a file or is
+# one, it signed in, it came back another day. The parts add up, and any of them
+# comes before how often it was seen. Together they stay below WARNED.
+LEFT_FILES, SIGNED_IN, CAME_BACK = 4, 2, 1
+WORTH = 1e9
+
+
 def priority_for(spec: dict, candidate: dict, ts: float) -> float:
     if spec.get("newest_first"):
         return float(candidate.get("first_seen") or ts)
-    return float(candidate.get("priority", 1))
+    worth = min(max(int(candidate.get("worth", 0)), 0), LEFT_FILES + SIGNED_IN + CAME_BACK)
+    return worth * WORTH + min(float(candidate.get("priority", 1)), WORTH - 1)
 
 
 def enqueue(
@@ -3074,6 +3082,7 @@ def last_seen(bucket: dict) -> dict:
 
 DOWNLOAD_SCHEMES = ("http", "https", "ftp", "tftp")
 DOWNLOAD_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_download.failed")
+FILE_EVENTS = ("cowrie.session.file_download", "cowrie.session.file_upload")
 # Addresses from the sandbox result files, and their weight as candidates: what a
 # sample carries weighs like a captured payload; what a run tried to reach waits
 # at the back (much of that is the guest system's own traffic).
@@ -3211,6 +3220,56 @@ def cmd_sandbox_addresses(a) -> int:
     return 0
 
 
+def addresses_by_worth(es, size: int) -> dict[str, tuple[int, dict]]:
+    """The addresses of the last seven days that signed in, left a file or came
+    back a day or more later: what each is worth, and its bucket."""
+    source = {"terms": {"field": "source.ip", "size": size}, "aggs": LAST_SEEN}
+    found = es.req(
+        "POST",
+        "/honeypot-v2-*/_search",
+        {
+            "size": 0,
+            "query": {
+                "bool": {
+                    "filter": [{"range": {"@timestamp": {"gte": "now-7d"}}}],
+                    "must_not": [{"term": {"honeypot.internal_probe": True}}],
+                }
+            },
+            "aggs": {
+                "left_files": {
+                    "filter": {"terms": {"honeypot.eventid": list(FILE_EVENTS)}},
+                    "aggs": {"ip": source},
+                },
+                "signed_in": {
+                    "filter": {"term": {"honeypot.eventid": "cowrie.login.success"}},
+                    "aggs": {"ip": source},
+                },
+                "seen": {
+                    "terms": source["terms"],
+                    "aggs": {"first": {"min": {"field": "@timestamp"}}, **LAST_SEEN},
+                },
+            },
+        },
+    ).get("aggregations", {})
+    came_back = [
+        b
+        for b in found.get("seen", {}).get("buckets", [])
+        if ((b.get("last") or {}).get("value") or 0) - ((b.get("first") or {}).get("value") or 0)
+        >= 86400 * 1000
+    ]
+    worth: dict[str, tuple[int, dict]] = {}
+    for value, buckets in (
+        (CAME_BACK, came_back),
+        (SIGNED_IN, found.get("signed_in", {}).get("ip", {}).get("buckets", [])),
+        (LEFT_FILES, found.get("left_files", {}).get("ip", {}).get("buckets", [])),
+    ):
+        for b in buckets:
+            ip = str(b["key"])
+            have, first = worth.get(ip, (0, b))
+            worth[ip] = (have | value, first)
+    return worth
+
+
 def rare_addresses(es, cursor: dict, size: int, ts: float) -> tuple[list[dict], dict]:
     """One page of every address seen in a closed time slice, so an address too
     quiet for the busiest list is still queued once. Returns the page's buckets
@@ -3337,7 +3396,12 @@ def cmd_candidates(a) -> int:
         if a.rare
         else ([], {})
     )
+    worth = addresses_by_worth(es, a.seen)
     cands = []
+    # One that is in neither list below still gets its place by its worth.
+    for ip, (_, b) in worth.items():
+        if lookupable_ip(ip, own):
+            cands.append({"type": "ip", "value": ip, "priority": b["doc_count"], **last_seen(b)})
     # The quiet ones first: where an address is in both lists, the busiest list
     # sets its priority.
     for b in rare:
@@ -3357,7 +3421,8 @@ def cmd_candidates(a) -> int:
                 {
                     "type": "sha256",
                     "value": v,
-                    "priority": b["doc_count"] * 50,  # a captured payload outranks a scanner
+                    "priority": b["doc_count"] * 50,
+                    "worth": LEFT_FILES,  # a captured payload outranks a scanner
                     **({"first_seen": first / 1000} if first else {}),
                     **last_seen(b),
                 }
@@ -3410,6 +3475,13 @@ def cmd_candidates(a) -> int:
     for ip, p in servers.items():
         last = {"last_seen": seen[ip]} if seen.get(ip) else {}
         cands.append({"type": "ip", "value": ip, "priority": max(p, best.get(ip, 0)), **last})
+    for c in cands:
+        if c["type"] == "ip":
+            value = worth.get(c["value"], (0, {}))[0]
+            if c["value"] in servers:
+                value |= LEFT_FILES
+            if value:
+                c["worth"] = value
     out = {"generated_at": now_s(), "candidates": cands}
     if cursor:
         out["rare_cursor"] = cursor
@@ -3614,6 +3686,7 @@ def main(argv=None) -> int:
     c.add_argument("--hashes", type=int, default=500)
     c.add_argument("--domains", type=int, default=150)
     c.add_argument("--urls", type=int, default=2000, help="captured download URLs read for servers")
+    c.add_argument("--seen", type=int, default=20000, help="addresses read for what they did")
     c.add_argument("--rare", type=int, default=200, help="quiet addresses per run; 0: none")
     sa = sub.add_parser("sandbox-addresses")
     sa.add_argument("--out", required=True)
