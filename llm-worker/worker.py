@@ -165,6 +165,39 @@ def es_auth_kwargs(env=None) -> dict:
     return kwargs
 
 
+# #62: how long one call may stay silent. The call is cut off by this number,
+# and the health check allows it this long: there is no second one to keep in step.
+MODEL_CHAT_TIMEOUT = 120
+MODEL_EMBED_TIMEOUT = 30
+MODEL_META_TIMEOUT = 10
+ES_TIMEOUT = 30
+# The store work between two signs: as long as one call and its retries.
+STORE_ALLOWANCE = 4 * ES_TIMEOUT
+# On top of a limit, for what happens around the call.
+SIGN_MARGIN = 30
+
+
+def sign_path() -> Path:
+    return STATUS_PATH.with_suffix(".alive")
+
+
+def alive(limit: int = STORE_ALLOWANCE) -> None:
+    """Says that the worker moves, and within how many seconds it says so again
+    (#62). A cycle can take hours and writes its result only at its end; the
+    health check reads this meanwhile."""
+    path = sign_path()
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        temporary.write_text(
+            json.dumps({"at": iso_now(), "within": limit + SIGN_MARGIN}), encoding="utf-8"
+        )
+        os.chmod(temporary, 0o600)
+        temporary.replace(path)
+    except OSError as exc:
+        # Without signs the health check notices; the call in hand is not lost.
+        LOG.warning("no sign of life written (%s)", type(exc).__name__)
+
+
 def utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -456,9 +489,17 @@ class OllamaClient:
         self._digest: str | None = None
         self._embedding_digest: str | None = None
 
+    def _call(self, send: Callable[..., Any], path: str, timeout: int, **kwargs: Any) -> Any:
+        """Every request to the model server, with a sign of life on both sides."""
+        alive(timeout)
+        try:
+            return send(f"{self.base_url}{path}", timeout=timeout, allow_redirects=False, **kwargs)
+        finally:
+            alive()
+
     def _tag_digest(self, model: str, configured_digest: str, error_label: str) -> str:
         try:
-            response = self.http.get(f"{self.base_url}/api/tags", timeout=10, allow_redirects=False)
+            response = self._call(self.http.get, "/api/tags", MODEL_META_TIMEOUT)
             if response.is_redirect or response.is_permanent_redirect:
                 raise ModelRequestError("Ollama metadata endpoint redirected")
             response.raise_for_status()
@@ -500,11 +541,11 @@ class OllamaClient:
         analysis or block ingestion.
         """
         try:
-            response = self.http.post(
-                f"{self.base_url}/api/embed",
+            response = self._call(
+                self.http.post,
+                "/api/embed",
+                MODEL_EMBED_TIMEOUT,
                 json={"model": self.embedding_model, "input": text, "keep_alive": self.keep_alive},
-                timeout=30,
-                allow_redirects=False,
             )
             if response.is_redirect or response.is_permanent_redirect:
                 raise ModelRequestError("Ollama embed endpoint redirected")
@@ -551,12 +592,7 @@ class OllamaClient:
                 },
             }
             try:
-                response = self.http.post(
-                    f"{self.base_url}/api/chat",
-                    json=body,
-                    timeout=120,
-                    allow_redirects=False,
-                )
+                response = self._call(self.http.post, "/api/chat", MODEL_CHAT_TIMEOUT, json=body)
                 if response.is_redirect or response.is_permanent_redirect:
                     raise ModelRequestError("Ollama chat endpoint redirected")
                 response.raise_for_status()
@@ -608,7 +644,7 @@ class OllamaClient:
 
     def loaded_models(self) -> list[str]:
         try:
-            response = self.http.get(f"{self.base_url}/api/ps", timeout=10, allow_redirects=False)
+            response = self._call(self.http.get, "/api/ps", MODEL_META_TIMEOUT)
             if response.is_redirect or response.is_permanent_redirect:
                 raise ModelRequestError("Ollama process endpoint redirected")
             response.raise_for_status()
@@ -1238,7 +1274,9 @@ class LLMWorker:
             "excluded_session_count": 0,
         }
         if not config.dry_run:
-            self.es = es or Elasticsearch(config.es_host, request_timeout=30, **es_auth_kwargs())
+            self.es = es or Elasticsearch(
+                config.es_host, request_timeout=ES_TIMEOUT, **es_auth_kwargs()
+            )
             self.model = model or OllamaClient(config)
 
     def ensure_indices(self) -> None:
@@ -1264,12 +1302,17 @@ class LLMWorker:
         assert self.es is not None
         try:
             source = self.es.get(index=STATE_INDEX, id=f"checkpoint-{job}")["_source"]
-            value = source.get("last_processed")
-            if isinstance(value, str) and value:
-                return value
-        except NotFoundError:
-            pass
-        return (utcnow() - timedelta(seconds=self.config.session_lookback_seconds)).isoformat()
+        except NotFoundError as exc:
+            # Only an answer that says the document does not exist is a first
+            # run (#96): a 404 also comes for a missing index, or from something
+            # in between.
+            if not (isinstance(exc.body, dict) and exc.body.get("found") is False):
+                raise
+            return (utcnow() - timedelta(seconds=self.config.session_lookback_seconds)).isoformat()
+        value = source.get("last_processed")
+        if not isinstance(value, str) or not value:
+            raise ValueError("the stored position is not a time")
+        return value
 
     def save_checkpoint(self, job: str, timestamp: str) -> None:
         assert self.es is not None
@@ -1374,6 +1417,7 @@ class LLMWorker:
         covered_session_ids: set[str] = set()
         excluded_session_ids: set[str] = set()
         for hit in hits:
+            alive()
             raw_source = hit.get("_source")
             source: dict[str, Any] = raw_source if isinstance(raw_source, dict) else {}
             session_id = bounded_string(nested(source, "honeypot", "session"), 128)
@@ -1764,6 +1808,7 @@ class LLMWorker:
         asked_keys: set[str] = set()
         asked_patterns: set[str] = set()
         for state_id, accumulator in ready:
+            alive()
             session = WaitingSession(
                 state_id,
                 accumulator,
@@ -1797,6 +1842,7 @@ class LLMWorker:
                 if answered is not False:
                     verdicts[session.key] = self.shared_verdict(session)
         for session in waiting:
+            alive()
             if completed >= most:
                 break
             verdict = verdicts[session.key]
@@ -1982,6 +2028,7 @@ class LLMWorker:
             if not root.is_dir():
                 continue
             for directory, dirnames, filenames in os.walk(root, followlinks=False):
+                alive()
                 dirnames[:] = [name for name in dirnames if not Path(directory, name).is_symlink()]
                 for filename in filenames:
                     inspected += 1
@@ -2028,6 +2075,7 @@ class LLMWorker:
         total_bytes_read = 0
         candidates = self.scan_payload_candidates()
         for index, (_, path, size) in enumerate(candidates):
+            alive()
             if total_bytes_read >= self.config.max_payload_scan_bytes:
                 if index + 1 < len(candidates):
                     self.payload_scan_truncated = True
@@ -2288,6 +2336,7 @@ class LLMWorker:
         what made auto-heal restart-loop a container that was working
         correctly and only failing to write into an already-full cluster.
         """
+        alive()
         try:
             return stage()
         except Exception as exc:  # noqa: BLE001 - deliberately broad, see docstring
@@ -2315,6 +2364,25 @@ def write_status(result: dict[str, Any], ok: bool = True) -> None:
     temporary.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
     os.chmod(temporary, 0o600)
     temporary.replace(STATUS_PATH)
+    # The cycle is over: from here on its result counts, not the last sign.
+    sign_path().unlink(missing_ok=True)
+
+
+def read_record(path: Path) -> dict[str, Any] | None:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def age_of(record: dict[str, Any] | None, field: str) -> float | None:
+    """Seconds since the record's time; None without a readable one."""
+    try:
+        stamp = datetime.fromisoformat(str((record or {})[field]).replace("Z", "+00:00"))
+        return (utcnow() - stamp).total_seconds()
+    except (KeyError, ValueError, TypeError):
+        return None
 
 
 def healthcheck_failure(status: dict[str, Any], maximum_age: int) -> str:
@@ -2343,20 +2411,28 @@ def healthcheck_failure(status: dict[str, Any], maximum_age: int) -> str:
 
 
 def healthcheck(config: Config) -> int:
+    """Healthy while a running cycle gives signs of life in time, whatever the
+    cycle before it reported (#62). Without one, the last cycle's result counts,
+    and it has to be fresh."""
     maximum_age = max(90, config.poll_interval * 3)
-    try:
-        status = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
-        updated = datetime.fromisoformat(str(status["updated_at"]).replace("Z", "+00:00"))
-        fresh = (utcnow() - updated).total_seconds() <= maximum_age
-        if status.get("ok") is True and fresh:
-            return 0
-        # #2234: a silent exit 1 left `unhealthy` with no output to inspect;
-        # docker exposes the healthcheck's stdout on failure, so say why.
-        print(f"healthcheck failed: {healthcheck_failure(status, maximum_age)}")
-        return 1
-    except (OSError, ValueError, KeyError, TypeError):
-        print(f"healthcheck failed: no readable status document at {STATUS_PATH}")
-        return 1
+    sign = read_record(sign_path())
+    silent, within = age_of(sign, "at"), (sign or {}).get("within")
+    if silent is not None and isinstance(within, int) and silent <= within:
+        return 0
+    status = read_record(STATUS_PATH)
+    age = age_of(status, "updated_at")
+    if status is not None and age is not None and status.get("ok") is True and age <= maximum_age:
+        return 0
+    # #2234: a silent exit 1 left `unhealthy` with no output to inspect;
+    # docker exposes the healthcheck's stdout on failure, so say why.
+    if status is None or age is None:
+        reason = f"no readable status document at {STATUS_PATH}"
+    else:
+        reason = healthcheck_failure(status, maximum_age)
+    if silent is not None:
+        reason += f", last sign of life {int(silent)}s ago (limit {within}s)"
+    print(f"healthcheck failed: {reason}")
+    return 1
 
 
 def compose_route_preflight(config: Config) -> None:
@@ -2755,6 +2831,7 @@ def main() -> int:
     while True:
         started = time.monotonic()
         cycle_ok = True
+        alive()
         try:
             waiting, running = (0, 0) if config.dry_run else gpu_queue_counts(config.es_host)
             if waiting or running:

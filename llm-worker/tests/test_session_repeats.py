@@ -67,7 +67,8 @@ class Store:
     def get(self, index, id):
         found = self.now.get(index, {}).get(id)
         if not found:
-            raise NotFoundError("none", meta=MagicMock(status=404), body={})
+            body = {"_index": index, "_id": id, "found": False}
+            raise NotFoundError("none", meta=MagicMock(status=404), body=body)
         return {"_source": dict(found[0]), "_seq_no": found[1], "_primary_term": 1}
 
     def update(self, index, id, doc, **unchanged):
