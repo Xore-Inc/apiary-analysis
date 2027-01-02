@@ -121,7 +121,7 @@ POLICIES = (
     "apiary-ioc-certsha1-v1",
     "apiary-reputation-v2",
 )
-KEEP_VERSIONS = 5
+KEEP_VERSIONS = K.KEEP_VERSIONS
 MAX_DOWNLOAD = 160 << 20
 
 # ---------------------------------------------------------------------------
@@ -1432,62 +1432,46 @@ def fetch_feed(root: str, source: str, own: Own, abusech_key_path: str) -> str:
             refuse_shrunk(root, source, cur, lost)
         if unchanged:
             return cur + " (unchanged)"
-    version, sdir, vdir = K.new_version(root, source)
-    for (_u, r), f in zip(
-        raws, [x for x in files if "bytes" in x and x.get("name") != "events"], strict=False
-    ):
-        if len(r.body) <= 8 << 20:
-            K.write_file(root, os.path.join(vdir, "raw-" + K.safe_name(f["name"])), r.body)
-    entry = K.write_file(
-        root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
-    )
-    kinds: dict[str, int] = {}
-    for r in rows:
-        kinds[r["type"]] = kinds.get(r["type"], 0) + 1
-    K.write_manifest(
-        root,
-        vdir,
-        {
-            "source": source,
-            "kind": "ioc",
-            "upstream": d["upstream"],
-            "version": version,
-            "upstream_release": version,
-            "upstream_published_at": published,
-            "retrieved_at": now_s(),
-            "urls": urls,
-            "files": [*files, {**entry, "verified": "parsed"}],
-            "content_sha256": content_hash,
-            "licence": d["licence"],
-            "verdict": d["verdict"],
-            "counts": {
-                "iocs": len(rows),
-                "dropped_private_or_own": len(dropped),
-                **left_out,
-                **{f"type_{k}": v for k, v in sorted(kinds.items())},
+    with K.publishing(root, source):
+        version, sdir, vdir = K.new_version(root, source)
+        for (_u, r), f in zip(
+            raws, [x for x in files if "bytes" in x and x.get("name") != "events"], strict=False
+        ):
+            if len(r.body) <= 8 << 20:
+                K.write_file(root, os.path.join(vdir, "raw-" + K.safe_name(f["name"])), r.body)
+        entry = K.write_file(
+            root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
+        )
+        kinds: dict[str, int] = {}
+        for r in rows:
+            kinds[r["type"]] = kinds.get(r["type"], 0) + 1
+        K.write_manifest(
+            root,
+            vdir,
+            {
+                "source": source,
+                "kind": "ioc",
+                "upstream": d["upstream"],
+                "version": version,
+                "upstream_release": version,
+                "upstream_published_at": published,
+                "retrieved_at": now_s(),
+                "urls": urls,
+                "files": [*files, {**entry, "verified": "parsed"}],
+                "content_sha256": content_hash,
+                "licence": d["licence"],
+                "verdict": d["verdict"],
+                "counts": {
+                    "iocs": len(rows),
+                    "dropped_private_or_own": len(dropped),
+                    **left_out,
+                    **{f"type_{k}": v for k, v in sorted(kinds.items())},
+                },
             },
-        },
-    )
-    K.switch_current(sdir, version)
-    prune(root, source)
+        )
+        K.switch_current(sdir, version)
+        K.prune(root, source)
     return version
-
-
-def prune(root: str, source: str) -> None:
-    sdir = os.path.join(root, "upstream", source)
-    cur = K.current_version(root, source)
-    versions = sorted(
-        v
-        for v in os.listdir(K.confined(root, sdir))
-        if re.match(r"^\d{4}-\d\d-\d\dT\d{4}Z(\.\d{3,})?$", v)
-    )
-    for v in versions[:-KEEP_VERSIONS]:
-        if v == cur:
-            continue
-        vdir = K.confined(root, os.path.join(sdir, v))
-        for name in os.listdir(vdir):
-            os.unlink(os.path.join(vdir, name))
-        os.rmdir(vdir)
 
 
 def write_status(

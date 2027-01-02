@@ -47,6 +47,9 @@ reaches Elasticsearch never need both:
       apiary-knowledge-attack-v1 / apiary-knowledge-cve-v1, removes rows of
       older versions, records each manifest in apiary-knowledge-meta-v1 and
       re-executes the enrich policies the ingest pipeline uses.
+  prune [--sources ...] [--dry-run]  (host, no network)
+      removes the versions of the abuse.ch lists except the newest five and the
+      one in use, as every fetch of such a list does; --dry-run names them.
   observed --out FILE                (ES client network)
       writes the CVE ids the telemetry has seen (vulnerability.id), the input
       for `fetch --sources nvd --nvd-ids FILE`.
@@ -59,7 +62,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime as dt
+import fcntl
 import gzip
 import hashlib
 import http.client
@@ -67,6 +72,7 @@ import io
 import ipaddress
 import json
 import os
+import pwd
 import re
 import ssl
 import sys
@@ -729,6 +735,120 @@ def new_version(root: str, source: str) -> tuple[str, str, str]:
         return version, sdir, vdir
 
 
+# --------------------------------------------------------------------------
+# old versions (#143)
+# --------------------------------------------------------------------------
+
+KEEP_VERSIONS = 5
+VERSION_NAME = re.compile(r"\d{4}-\d\d-\d\dT\d{4}Z(\.\d{3,})?")
+# A version goes in one step, under this name, before its files do: what a run
+# that stops in the middle leaves behind is no version any more.
+REMOVING = ".removing-"
+# What else the feeds keep in a list's folder.
+NOT_VERSIONS = ("current", "current.tmp", "shrunk.json", "_events")
+
+
+@contextlib.contextmanager
+def publishing(root: str, source: str):
+    """Holds a list's folder while a version is published and older ones are
+    removed, so that two runs do not remove under each other."""
+    sdir = os.path.join(root, "upstream", source)
+    os.makedirs(confined(root, sdir), exist_ok=True)
+    held = os.open(confined(root, sdir), os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(held)
+
+
+def version_bytes(path: str) -> int | None:
+    """The size of a folder that holds nothing but what a version of ours holds;
+    None for anything else, links included."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        return None
+    size = 0
+    with os.scandir(path) as entries:
+        for e in entries:
+            ours = e.name in ("iocs.json", "manifest.json") or e.name.startswith("raw-")
+            if not ours or not e.is_file(follow_symlinks=False):
+                return None
+            size += e.stat(follow_symlinks=False).st_size
+    return size
+
+
+def _account() -> str:
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        return f"uid {os.geteuid()}"
+
+
+def _remove_version(path: str) -> None:
+    for name in os.listdir(path):
+        os.unlink(os.path.join(path, name))
+    os.rmdir(path)
+
+
+def prune(
+    root: str, source: str, dry_run: bool = False, keep: int = KEEP_VERSIONS
+) -> dict[str, int]:
+    """Removes the versions of a list except the newest `keep` and the one in
+    use. Only folders it knows as its own, directly in the list's folder, are
+    touched; no link is followed. The caller holds `publishing()`.
+    Returns how many went (or would go) and their bytes."""
+    gone = {"versions": 0, "bytes": 0}
+
+    def say(text: str) -> None:
+        print(f"upstream-knowledge-sync: {source}: {text}", file=sys.stderr)
+
+    sdir = os.path.join(root, "upstream", source)
+    if os.path.islink(sdir) or not os.path.isdir(sdir):
+        if os.path.lexists(sdir):
+            say("kept, its folder is a link or no folder")
+        return gone
+    sizes: dict[str, int] = {}
+    for name in sorted(os.listdir(sdir)):
+        if name in NOT_VERSIONS:
+            continue
+        version = name.removeprefix(REMOVING)
+        size = None
+        if VERSION_NAME.fullmatch(version):
+            size = version_bytes(os.path.join(sdir, name))
+        if size is None:
+            say(f"kept {name!r}, not a version of this list")
+        else:
+            sizes[name] = size
+    # A folder without its manifest is a publish that did not finish.
+    complete = [
+        name
+        for name in sizes
+        if not name.startswith(REMOVING)
+        and os.path.isfile(os.path.join(sdir, name, "manifest.json"))
+    ]
+    kept = set(complete[-keep:])
+    link = os.path.join(sdir, "current")
+    for name, size in sizes.items():
+        path = os.path.join(sdir, name)
+        # asked again for each one: a list may be rolled back at any time
+        if name in kept or os.path.realpath(link) == os.path.realpath(path):
+            continue
+        version = name.removeprefix(REMOVING)
+        if not dry_run:
+            try:
+                doomed = os.path.join(sdir, REMOVING + version)
+                os.rename(path, doomed)
+                _remove_version(doomed)
+            except OSError as e:
+                say(f"could not remove version {version}: {e.strerror}")
+                continue
+        gone["versions"] += 1
+        gone["bytes"] += size
+        verb = "would remove" if dry_run else "removed"
+        say(f"{verb} version {version} ({size} bytes) as {_account()}")
+    return gone
+
+
 def current_version(root: str, source: str) -> str | None:
     link = os.path.join(root, "upstream", source, "current")
     return os.readlink(link) if os.path.islink(link) else None
@@ -1201,6 +1321,13 @@ def fetch_abusech(root: str, feed: str, key: str) -> str:
     rows = ABUSECH_PARSERS[feed](data.decode("utf-8", "replace"))
     if not rows:
         raise ValueError(f"{feed}: the export holds no parseable rows")
+    with publishing(root, feed):
+        version = _publish_abusech(root, feed, rows, data)
+        prune(root, feed)
+    return version
+
+
+def _publish_abusech(root: str, feed: str, rows: list[dict], data: bytes) -> str:
     version, sdir, vdir = new_version(root, feed)
     entry = write_file(
         root, os.path.join(vdir, "iocs.json"), json.dumps(rows, sort_keys=True).encode()
@@ -1756,6 +1883,10 @@ def main(argv=None) -> int:
         help="seconds between NVD requests (public limit 5 per 30 s)",
     )
     f.add_argument("--abusech-key-file", default="/etc/apiary/abusech-auth-key")
+    pr = sub.add_parser("prune", help="remove old versions of the abuse.ch lists (a fetch does)")
+    pr.add_argument("--root", required=True)
+    pr.add_argument("--sources", default=",".join(ABUSECH_EXPORTS))
+    pr.add_argument("--dry-run", action="store_true", help="name what would go, remove nothing")
     l_ = sub.add_parser("load")
     l_.add_argument("--root", required=True)
     l_.add_argument(
@@ -1823,6 +1954,17 @@ def main(argv=None) -> int:
                 )
                 done[source] = version
             print(json.dumps({"fetched": done}))
+        elif a.cmd == "prune":
+            summary = {}
+            for source in [s.strip() for s in a.sources.split(",") if s.strip()]:
+                if source not in ABUSECH_EXPORTS:
+                    p.error(f"unknown source {source}")
+                if a.dry_run:
+                    summary[source] = prune(a.root, source, dry_run=True)
+                else:
+                    with publishing(a.root, source):
+                        summary[source] = prune(a.root, source)
+            print(json.dumps({"dry_run": a.dry_run, "removed": summary}))
         elif a.cmd == "load":
             print(json.dumps(load(a.root, es_from_env(), a.extra_status, a.status_only)))
         else:
